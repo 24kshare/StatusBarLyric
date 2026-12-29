@@ -23,9 +23,9 @@
 
 ### 下载
 
-- [Releases](https://github.com/577fkj/StatusBarLyric/releases)
-- [Beta](https://github.com/577fkj/StatusBarLyric/actions/workflows/Android.yml)
-- [Canary](https://github.com/577fkj/StatusBarLyric/actions/workflows/Android_Dev.yml)
+- [Releases](https://github.com/24kshare/StatusBarLyric/releases)
+- [Beta](https://github.com/24kshare/StatusBarLyric/actions/workflows/Android.yml)
+- [Canary](https://github.com/24kshare/StatusBarLyric/actions/workflows/Android_Dev.yml)
 
 ---
 
