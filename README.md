@@ -2,15 +2,15 @@
 
 <div align="center">
 
-![Release Download](https://img.shields.io/github/downloads/577fkj/StatusBarLyric/total?style=flat-square)
+![Release Download](https://img.shields.io/github/downloads/24kshare/StatusBarLyric/total?style=flat-square)
 ![Release Download](https://img.shields.io/github/downloads/Xposed-Modules-Repo/statusbar.lyric/total?style=flat-square)
-[![Release Version](https://img.shields.io/github/v/release/577fkj/StatusBarLyric?style=flat-square)](https://github.com/577fkj/StatusBarLyric/releases/latest)  
-[![GitHub Star](https://img.shields.io/github/stars/577fkj/StatusBarLyric?style=flat-square)](https://github.com/577fkj/StatusBarLyric/stargazers)
-[![GitHub Fork](https://img.shields.io/github/forks/577fkj/StatusBarLyric?style=flat-square)](https://github.com/577fkj/StatusBarLyric/network/members)
-![GitHub Repo size](https://img.shields.io/github/repo-size/577fkj/StatusBarLyric?style=flat-square&color=3cb371)
-[![GitHub license](https://img.shields.io/github/license/577fkj/StatusBarLyric?style=flat-square)](LICENSE)
-[![GitHub Repo Languages](https://img.shields.io/github/languages/top/577fkj/StatusBarLyric?style=flat-square)](https://github.com/577fkj/StatusBarLyric/search?l=java)  
-[![Build Status](https://img.shields.io/endpoint.svg?url=https%3A%2F%2Factions-badge.atrox.dev%2F577fkj%2FStatusBarLyric%2Fbadge%3Fref%3Dmain&style=flat)](https://actions-badge.atrox.dev/577fkj/StatusBarLyric/goto?ref=main)
+[![Release Version](https://img.shields.io/github/v/release/24kshare/StatusBarLyric?style=flat-square)](https://github.com/24kshare/StatusBarLyric/releases/latest)  
+[![GitHub Star](https://img.shields.io/github/stars/24kshare/StatusBarLyric?style=flat-square)](https://github.com/24kshare/StatusBarLyric/stargazers)
+[![GitHub Fork](https://img.shields.io/github/forks/24kshare/StatusBarLyric?style=flat-square)](https://github.com/24kshare/StatusBarLyric/network/members)
+![GitHub Repo size](https://img.shields.io/github/repo-size/24kshare/StatusBarLyric?style=flat-square&color=3cb371)
+[![GitHub license](https://img.shields.io/github/license/24kshare/StatusBarLyric?style=flat-square)](LICENSE)
+[![GitHub Repo Languages](https://img.shields.io/github/languages/top/24kshare/StatusBarLyric?style=flat-square)](https://github.com/24kshare/StatusBarLyric/search?l=java)  
+[![Build Status](https://img.shields.io/endpoint.svg?url=https%3A%2F%2Factions-badge.atrox.dev%224kshare%2FStatusBarLyric%2Fbadge%3Fref%3Dmain&style=flat)](https://actions-badge.atrox.dev/24kshare/StatusBarLyric/goto?ref=main)
 [![Telegram](https://img.shields.io/badge/电报群-StatusBatLyric-blue.svg?style=flat-square&color=12b7f5)](https://t.me/StatusBatLyric)
 
 </div>
