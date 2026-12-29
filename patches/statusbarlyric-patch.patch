@@ -1,0 +1,2349 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index d35390e..28b036a 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -23,8 +23,8 @@ android {
+         applicationId = "statusbar.lyric"
+         minSdk = 30
+         targetSdk = 36
+-        versionCode = 720
+-        versionName = "7.2.0"
++        versionCode = 801
++        versionName = "8.0.1"
+         buildConfigField("long", "BUILD_TIME", "$buildTime")
+         buildConfigField("int", "COMPOSE_CONFIG_VERSION", "1")
+     }
+@@ -59,10 +59,20 @@ android {
+     dependenciesInfo.includeInApk = false
+     kotlin.jvmToolchain(21)
+     packaging.resources.excludes += "**"
++    // 保留 libxposed 现代模块的元数据入口文件（java_init.list / module.prop / scope.list）
++    packaging.resources.merges += "META-INF/xposed/*"
+ }
+ 
+ dependencies {
+-    compileOnly(libs.xposed)
++    // libxposed 现代 API（API 102）：框架在运行时提供实现，仅编译期依赖
++    compileOnly(libs.libxposed.api)
++    // 框架通信服务（RemotePreferences / 激活判定），需要打进 APK
++    implementation(libs.libxposed.service)
++
++    // EzXHelper 3.x：基于 libxposed 现代 API 的 hook DSL
++    implementation(libs.ezxhelper.core)
++    implementation(libs.ezxhelper.api)
++    implementation(libs.ezxhelper.android)
+ 
+     implementation(libs.androidx.activity.compose)
+     implementation(libs.androidx.compose.foundation)
+@@ -74,7 +84,6 @@ dependencies {
+     implementation(libs.haze)
+     implementation(libs.miuix)
+ 
+-    implementation(libs.ezXHelper)
+     implementation(libs.superlyricapi)
+ 
+     debugImplementation(libs.androidx.ui.tooling.preview)
+diff --git a/app/proguard-rules.pro b/app/proguard-rules.pro
+index 098cd6c..d2e0aef 100644
+--- a/app/proguard-rules.pro
++++ b/app/proguard-rules.pro
+@@ -30,4 +30,17 @@
+ -classobfuscationdictionary proguard-dic-6.txt
+ -packageobfuscationdictionary proguard-dic-6.txt
+ -adaptresourcefilenames proguard-dic-6.txt
+--adaptresourcefilecontents proguard-dic-6.txt
+\ No newline at end of file
++-adaptresourcefilecontents proguard-dic-6.txt
++
++# SuperLyricApi 4.0 引用了隐藏 API android.os.ServiceManager，
++# 其 4.0 consumer-rules 未包含此 dontwarn，需在项目侧补充（5.0 已上游修复）。
++-dontwarn android.os.ServiceManager
++
++# SuperLyricApi 4.0 的 WireCodec 通过反射 getDeclaredConstructor() 构造
++# @Wire model 类（Frame/Lyric/Line/State/Stop/Word/PlaybackState 快照等）。
++# 其 consumer-rules 只 keep 了 @Wire 字段，未 keep 无参构造器；
++# 本项目 -repackageclasses + 高优化会把私有无参构造器裁掉，
++# 导致 latest()/回调解码时抛 NoSuchMethodException 使 SystemUI 崩溃。
++# 5.0 改为手写 codec 后已无此问题。
++-keep class com.hchen.superlyricapi.** { <init>(...); }
++-keepclassmembers class com.hchen.superlyricapi.** { <init>(...); }
+\ No newline at end of file
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 888b45d..b17ec8e 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -9,6 +9,7 @@
+     </queries>
+ 
+     <application
++        android:name=".ModuleApp"
+         android:icon="@mipmap/ic_launcher"
+         android:label="@string/app_name"
+         android:roundIcon="@mipmap/ic_launcher_round"
+diff --git a/app/src/main/assets/xposed_init b/app/src/main/assets/xposed_init
+deleted file mode 100644
+index 852a7b3..0000000
+--- a/app/src/main/assets/xposed_init
++++ /dev/null
+@@ -1 +0,0 @@
+-statusbar.lyric.hook.MainHook
+\ No newline at end of file
+diff --git a/app/src/main/kotlin/statusbar/lyric/App.kt b/app/src/main/kotlin/statusbar/lyric/App.kt
+index 726032a..39d34d7 100644
+--- a/app/src/main/kotlin/statusbar/lyric/App.kt
++++ b/app/src/main/kotlin/statusbar/lyric/App.kt
+@@ -58,6 +58,8 @@ import androidx.navigation.compose.composable
+ import androidx.navigation.compose.currentBackStackEntryAsState
+ import androidx.navigation.compose.rememberNavController
+ import statusbar.lyric.config.ActivityOwnSP.config
++import statusbar.lyric.ui.page.AboutPage
++import statusbar.lyric.ui.page.ChangelogPage
+ import statusbar.lyric.ui.page.ChoosePage
+ import statusbar.lyric.ui.page.ExtendPage
+ import statusbar.lyric.ui.page.HomePage
+@@ -211,6 +213,8 @@ fun NavGraphBuilder.pageDestinations(
+     composable("IconPage") { IconPage(navController) }
+     composable("ExtendPage") { ExtendPage(navController) }
+     composable("SystemSpecialPage") { SystemSpecialPage(navController) }
++    composable("AboutPage") { AboutPage(navController) }
++    composable("ChangelogPage") { ChangelogPage(navController) }
+ }
+ 
+ @Composable
+diff --git a/app/src/main/kotlin/statusbar/lyric/MainActivity.kt b/app/src/main/kotlin/statusbar/lyric/MainActivity.kt
+index a097fe0..a820931 100644
+--- a/app/src/main/kotlin/statusbar/lyric/MainActivity.kt
++++ b/app/src/main/kotlin/statusbar/lyric/MainActivity.kt
+@@ -36,6 +36,7 @@ import androidx.activity.compose.setContent
+ import androidx.activity.enableEdgeToEdge
+ import androidx.activity.result.ActivityResultLauncher
+ import androidx.activity.result.contract.ActivityResultContracts
++import androidx.compose.runtime.mutableStateOf
+ import statusbar.lyric.config.ActivityOwnSP
+ import statusbar.lyric.config.ActivityOwnSP.config
+ import statusbar.lyric.config.ActivityOwnSP.updateConfigVer
+@@ -57,11 +58,24 @@ class MainActivity : ComponentActivity() {
+     companion object {
+         lateinit var appContext: Context private set
+ 
+-        var isLoad: Boolean = false
++        /**
++         * 模块是否已激活（框架服务已连接）。
++         * 用 Compose State 承载，服务连接/断开时实时刷新 UI。
++         */
++        val isLoadState = mutableStateOf(false)
++
++        /** 兼容旧代码读取的布尔快照 */
++        var isLoad: Boolean
++            get() = isLoadState.value
++            set(value) { isLoadState.value = value }
+ 
+         var testReceiver = false
+     }
+ 
++    private val serviceListener: (Boolean) -> Unit = { connected ->
++        isLoad = connected
++    }
++
+     override fun onCreate(savedInstanceState: Bundle?) {
+         super.onCreate(savedInstanceState)
+ 
+@@ -91,7 +105,13 @@ class MainActivity : ComponentActivity() {
+             }
+         }
+ 
++        // libxposed API 102：以框架服务是否连上作为激活信号。
++        // Binder 推送是异步的，开机瞬间可能还没连上，故先读当前值并注册监听，
++        // 1.5 秒超时后仍未连接才提示未激活，避免误报。
+         isLoad = isHook()
++        ModuleApp.addServiceListener(serviceListener)
++        waitForServiceThenCheck()
++
+         init()
+ 
+         setContent {
+@@ -99,7 +119,24 @@ class MainActivity : ComponentActivity() {
+         }
+     }
+ 
++    /**
++     * 框架服务 Binder 异步推送：给 1.5 秒窗口等待连接，超时后若仍未激活则提示。
++     * 若期间服务连上，监听回调会立即把 isLoad 置为 true。
++     */
++    private fun waitForServiceThenCheck() {
++        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
++            if (!ModuleApp.serviceConnected && !isFinishing) {
++                Toast.makeText(
++                    this,
++                    R.string.module_inactivated,
++                    Toast.LENGTH_LONG
++                ).show()
++            }
++        }, 1500)
++    }
++
+     override fun onDestroy() {
++        ModuleApp.removeServiceListener(serviceListener)
+         unregisterReceiver(appTestReceiver)
+         super.onDestroy()
+     }
+diff --git a/app/src/main/kotlin/statusbar/lyric/ModuleApp.kt b/app/src/main/kotlin/statusbar/lyric/ModuleApp.kt
+new file mode 100644
+index 0000000..e8552da
+--- /dev/null
++++ b/app/src/main/kotlin/statusbar/lyric/ModuleApp.kt
+@@ -0,0 +1,96 @@
++/*
++ * StatusBarLyric
++ * Copyright (C) 2021-2022 fkj@fkj233.cn
++ * https://github.com/Block-Network/StatusBarLyric
++ *
++ * This software is free opensource software: you can redistribute it
++ * and/or modify it under the terms of the GNU General Public License
++ * as published by the Free Software Foundation; either
++ * version 3 of the License, or any later version and our eula as
++ * published by Block-Network contributors.
++ *
++ * This software is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * and eula along with this software.  If not, see
++ * <https://www.gnu.org/licenses/>
++ * <https://github.com/Block-Network/StatusBarLyric/blob/main/LICENSE>.
++ */
++
++package statusbar.lyric
++
++import android.app.Application
++import io.github.libxposed.service.XposedService
++import io.github.libxposed.service.XposedServiceHelper
++import statusbar.lyric.config.ConfigBridge
++import java.util.concurrent.CopyOnWriteArrayList
++
++/**
++ * 应用入口（Application）。
++ *
++ * libxposed API 102 起，MODERN 模块不再被框架注入自身进程，老版本
++ * "hook 自己来把 isModuleActive() 改成 true" 的激活检测彻底失效。
++ * 框架会把服务 Binder 推送给「非 legacy + 已启用」的模块应用，
++ * 因此用「框架服务是否连上」作为激活信号最可靠：
++ *   - onServiceBind  → 通知激活
++ *   - onServiceDied  → 复位
++ */
++class ModuleApp : Application() {
++
++    companion object {
++        /** Application 单例，供配置桥接器获取 Context */
++        lateinit var instance: ModuleApp
++            private set
++
++        /** 框架服务是否已连接（即模块是否被激活） */
++        @Volatile
++        var serviceConnected: Boolean = false
++            private set
++
++        @Volatile
++        var xposedService: XposedService? = null
++            private set
++
++        private val serviceListeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
++
++        fun addServiceListener(listener: (Boolean) -> Unit) {
++            serviceListeners.add(listener)
++        }
++
++        fun removeServiceListener(listener: (Boolean) -> Unit) {
++            serviceListeners.remove(listener)
++        }
++    }
++
++    override fun onCreate() {
++        super.onCreate()
++        instance = this
++        // XposedProvider 是 Direct Boot aware 的，框架会在用户解锁前推送 Binder，
++        // 因此这里只做状态保存，不访问凭据存储。
++        XposedServiceHelper.registerListener(object : XposedServiceHelper.OnServiceListener {
++            override fun onServiceBind(service: XposedService) {
++                xposedService = service
++                setServiceConnected(true)
++                // 服务刚连上，把连接前已写入本地的配置全量迁移到框架，
++                // 否则模块侧读到的全是默认值（masterSwitch=false 导致 Hook 不注册）。
++                ConfigBridge.syncLocalToRemote()
++            }
++
++            override fun onServiceDied(service: XposedService) {
++                if (xposedService === service) {
++                    xposedService = null
++                    setServiceConnected(false)
++                }
++            }
++        })
++    }
++
++    private fun setServiceConnected(connected: Boolean) {
++        if (serviceConnected == connected) return
++        serviceConnected = connected
++        serviceListeners.forEach { it(connected) }
++    }
++}
+diff --git a/app/src/main/kotlin/statusbar/lyric/config/ActivityOwnSP.kt b/app/src/main/kotlin/statusbar/lyric/config/ActivityOwnSP.kt
+index fc6e961..89182e4 100644
+--- a/app/src/main/kotlin/statusbar/lyric/config/ActivityOwnSP.kt
++++ b/app/src/main/kotlin/statusbar/lyric/config/ActivityOwnSP.kt
+@@ -24,13 +24,12 @@ package statusbar.lyric.config
+ 
+ import android.annotation.SuppressLint
+ import statusbar.lyric.BuildConfig
+-import statusbar.lyric.MainActivity
+-import statusbar.lyric.config.Config.Companion.CONFIG_NAME
+-import statusbar.lyric.tools.Tools
+ 
+ @SuppressLint("StaticFieldLeak")
+ object ActivityOwnSP {
+-    val ownSP by lazy { Tools.getSP(MainActivity.appContext, CONFIG_NAME) }
++    // 经 ConfigBridge 桥接：本地读写为真源，写入时双写到 libxposed
++    // RemotePreferences（上报 LSPosed），模块侧才能读到真实配置。
++    val ownSP by lazy { ConfigBridge.prefs }
+     val config by lazy { Config(ownSP) }
+     private val ownEditor by lazy { ownSP.edit() }
+ 
+diff --git a/app/src/main/kotlin/statusbar/lyric/config/Config.kt b/app/src/main/kotlin/statusbar/lyric/config/Config.kt
+index 1683398..9fc6dac 100644
+--- a/app/src/main/kotlin/statusbar/lyric/config/Config.kt
++++ b/app/src/main/kotlin/statusbar/lyric/config/Config.kt
+@@ -23,7 +23,6 @@
+ package statusbar.lyric.config
+ 
+ import android.content.SharedPreferences
+-import de.robv.android.xposed.XSharedPreferences
+ import statusbar.lyric.BuildConfig
+ import statusbar.lyric.tools.ConfigTools
+ 
+@@ -34,10 +33,6 @@ class Config {
+ 
+     var config: ConfigTools
+ 
+-    constructor(xSharedPreferences: XSharedPreferences?) {
+-        config = ConfigTools(xSharedPreferences)
+-    }
+-
+     constructor(sharedPreferences: SharedPreferences) {
+         config = ConfigTools(sharedPreferences)
+     }
+diff --git a/app/src/main/kotlin/statusbar/lyric/config/ConfigBridge.kt b/app/src/main/kotlin/statusbar/lyric/config/ConfigBridge.kt
+new file mode 100644
+index 0000000..ef60cf6
+--- /dev/null
++++ b/app/src/main/kotlin/statusbar/lyric/config/ConfigBridge.kt
+@@ -0,0 +1,154 @@
++/*
++ * StatusBarLyric
++ * Copyright (C) 2021-2022 fkj@fkj233.cn
++ * https://github.com/Block-Network/StatusBarLyric
++ *
++ * This software is free opensource software: you can redistribute it
++ * and/or modify it under the terms of the GNU General Public License
++ * as published by the Free Software Foundation; either
++ * version 3 of the License, or any later version and our eula as
++ * published by Block-Network contributors.
++ *
++ * This software is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * and eula along with this software.  If not, see
++ * <https://www.gnu.org/licenses/>
++ * <https://github.com/Block-Network/StatusBarLyric/blob/main/LICENSE>.
++ */
++
++package statusbar.lyric.config
++
++import android.content.Context
++import android.content.SharedPreferences
++import statusbar.lyric.ModuleApp
++
++/**
++ * 应用侧配置桥接器。
++ *
++ * libxposed API 102 下，模块运行在 SystemUI 进程，通过
++ * [io.github.libxposed.api.XposedInterface.getRemotePreferences] 读取 LSPosed
++ * 的配置数据库；应用侧必须通过 [io.github.libxposed.service.XposedService.getRemotePreferences]
++ * 经 Binder 上报写入，模块侧才能读到。两侧用同一个 group（CONFIG_NAME）关联。
++ *
++ * 由于框架服务 Binder 是异步连接的，这里以本地 SharedPreferences 作为读写真源：
++ * - 读：始终读本地（本地是写入方，永远最新，且无时序问题）。
++ * - 写：写本地的同时，在 apply()/commit() 时把变更双写到远端 RemotePreferences
++ *   （在调用时才动态获取远端，避免 ConfigTools 缓存 editor 时远端尚未连接）。
++ * - 服务连接瞬间由 [ModuleApp] 调用 [syncLocalToRemote] 做一次全量迁移，
++ *   保证连接前已存在的配置也能同步给模块。
++ */
++object ConfigBridge {
++    private val local: SharedPreferences by lazy {
++        ModuleApp.instance.applicationContext.createDeviceProtectedStorageContext()
++            .getSharedPreferences(Config.CONFIG_NAME, Context.MODE_PRIVATE)
++    }
++
++    /** 远端（框架服务）偏好；服务未连接或不可用时为 null */
++    private val remote: SharedPreferences?
++        get() = try {
++            ModuleApp.xposedService?.getRemotePreferences(Config.CONFIG_NAME)
++        } catch (_: Throwable) {
++            null
++        }
++
++    /** 对外暴露的统一 SharedPreferences，读走本地，写双写 */
++    val prefs: SharedPreferences = object : SharedPreferences by local {
++        override fun edit(): SharedPreferences.Editor {
++            val localEditor = local.edit()
++            return object : SharedPreferences.Editor by localEditor {
++                private val pending = LinkedHashMap<String, Any?>()
++                private val removed = LinkedHashSet<String>()
++                private var cleared = false
++
++                private fun track(key: String?, value: Any?) {
++                    if (key == null) return
++                    removed.remove(key)
++                    pending[key] = value
++                }
++
++                override fun putString(key: String?, value: String?): SharedPreferences.Editor {
++                    localEditor.putString(key, value); track(key, value); return this
++                }
++
++                override fun putStringSet(key: String?, value: Set<String>?): SharedPreferences.Editor {
++                    localEditor.putStringSet(key, value); track(key, value); return this
++                }
++
++                override fun putInt(key: String?, value: Int): SharedPreferences.Editor {
++                    localEditor.putInt(key, value); track(key, value); return this
++                }
++
++                override fun putLong(key: String?, value: Long): SharedPreferences.Editor {
++                    localEditor.putLong(key, value); track(key, value); return this
++                }
++
++                override fun putFloat(key: String?, value: Float): SharedPreferences.Editor {
++                    localEditor.putFloat(key, value); track(key, value); return this
++                }
++
++                override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor {
++                    localEditor.putBoolean(key, value); track(key, value); return this
++                }
++
++                override fun remove(key: String?): SharedPreferences.Editor {
++                    localEditor.remove(key)
++                    if (key != null) {
++                        pending.remove(key)
++                        removed.add(key)
++                    }
++                    return this
++                }
++
++                override fun clear(): SharedPreferences.Editor {
++                    localEditor.clear()
++                    pending.clear()
++                    removed.clear()
++                    cleared = true
++                    return this
++                }
++
++                override fun apply() {
++                    localEditor.apply()
++                    pushRemote(false)
++                }
++
++                override fun commit(): Boolean {
++                    val ok = localEditor.commit()
++                    pushRemote(true)
++                    return ok
++                }
++
++                private fun pushRemote(commit: Boolean) {
++                    val remoteEditor = remote?.edit() ?: return
++                    if (cleared) remoteEditor.clear()
++                    removed.forEach { remoteEditor.remove(it) }
++                    pending.forEach { (key, value) -> putValue(remoteEditor, key, value) }
++                    if (commit) remoteEditor.commit() else remoteEditor.apply()
++                }
++            }
++        }
++    }
++
++    /** 服务连接后把本地全量配置迁移到远端，供模块读取 */
++    fun syncLocalToRemote() {
++        val remoteEditor = remote?.edit() ?: return
++        local.all.forEach { (key, value) -> putValue(remoteEditor, key, value) }
++        remoteEditor.apply()
++    }
++
++    @Suppress("UNCHECKED_CAST")
++    private fun putValue(editor: SharedPreferences.Editor, key: String, value: Any?) {
++        when (value) {
++            is String -> editor.putString(key, value)
++            is Set<*> -> editor.putStringSet(key, value as Set<String>)
++            is Int -> editor.putInt(key, value)
++            is Long -> editor.putLong(key, value)
++            is Float -> editor.putFloat(key, value)
++            is Boolean -> editor.putBoolean(key, value)
++        }
++    }
++}
+diff --git a/app/src/main/kotlin/statusbar/lyric/config/XposedOwnSP.kt b/app/src/main/kotlin/statusbar/lyric/config/XposedOwnSP.kt
+index 3add21b..5c8e480 100644
+--- a/app/src/main/kotlin/statusbar/lyric/config/XposedOwnSP.kt
++++ b/app/src/main/kotlin/statusbar/lyric/config/XposedOwnSP.kt
+@@ -23,8 +23,16 @@
+ package statusbar.lyric.config
+ 
+ import statusbar.lyric.config.Config.Companion.CONFIG_NAME
+-import statusbar.lyric.tools.Tools
++import statusbar.lyric.hook.ModuleContext
+ 
+ object XposedOwnSP {
+-    val config: Config by lazy { Config(Tools.getPref(CONFIG_NAME)) }
++    /**
++     * 模块侧配置：通过 libxposed 的 RemotePreferences 读取应用侧写入的共享偏好。
++     * 需在 MainHook.onModuleLoaded 之后首次访问（那时 xposedInterface 已就绪）。
++     */
++    val config: Config by lazy {
++        val prefs = ModuleContext.xposedInterface?.getRemotePreferences(CONFIG_NAME)
++            ?: throw IllegalStateException("XposedInterface not ready when accessing module config")
++        Config(prefs)
++    }
+ }
+\ No newline at end of file
+diff --git a/app/src/main/kotlin/statusbar/lyric/hook/MainHook.kt b/app/src/main/kotlin/statusbar/lyric/hook/MainHook.kt
+index a2d19fa..9563177 100644
+--- a/app/src/main/kotlin/statusbar/lyric/hook/MainHook.kt
++++ b/app/src/main/kotlin/statusbar/lyric/hook/MainHook.kt
+@@ -22,71 +22,86 @@
+ 
+ package statusbar.lyric.hook
+ 
+-import com.github.kyuubiran.ezxhelper.EzXHelper
+-import com.github.kyuubiran.ezxhelper.EzXHelper.moduleRes
+-import de.robv.android.xposed.IXposedHookLoadPackage
+-import de.robv.android.xposed.IXposedHookZygoteInit
+-import de.robv.android.xposed.callbacks.XC_LoadPackage
++import android.annotation.SuppressLint
++import io.github.kyuubiran.ezxhelper.xposed.EzXposed
++import io.github.libxposed.api.XposedModule
++import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
++import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam
++import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
+ import statusbar.lyric.BuildConfig
+ import statusbar.lyric.R
++import statusbar.lyric.config.XposedOwnSP
+ import statusbar.lyric.config.XposedOwnSP.config
+-import statusbar.lyric.hook.module.Self
+ import statusbar.lyric.hook.module.SystemUILyric
+ import statusbar.lyric.hook.module.SystemUITest
+ import statusbar.lyric.tools.LogTools
+ import statusbar.lyric.tools.LogTools.log
+ import java.util.Locale
+ 
+-class MainHook : IXposedHookLoadPackage, IXposedHookZygoteInit {
+-    override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
+-        LogTools.init(config.outLog)
++/**
++ * 现代 Xposed 入口（libxposed API 102）。
++ *
++ * 与旧版 legacy API 的区别：
++ * - 模块不再被注入 zygote，只在作用域进程（此处为 com.android.systemui）内加载。
++ * - 模块应用自身不再被 hook，激活状态改由框架服务 Binder 判定（见 ModuleService）。
++ * - 配置通过框架 RemotePreferences 共享，而非 world-readable SharedPreferences。
++ */
++class MainHook : XposedModule() {
++    companion object {
++        private const val TARGET_PACKAGE = "com.android.systemui"
++    }
+ 
+-        EzXHelper.initHandleLoadPackage(lpparam)
+-        when (lpparam.packageName) {
+-            "com.android.systemui" -> {
+-                if (!config.masterSwitch) {
+-                    moduleRes.getString(R.string.master_off).log()
+-                    return
+-                }
+-                "${BuildConfig.APPLICATION_ID} - ${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE}[${Locale.getDefault().language}] *${BuildConfig.BUILD_TYPE})".log()
+-                if (config.testMode) {
+-                    moduleRes.getString(R.string.hook_page).log()
+-                    initHooks(SystemUITest())
+-                } else {
+-                    moduleRes.getString(R.string.lyric_mode).log()
+-                    try {
+-                        initHooks(SystemUILyric())
+-                    } catch (t: Throwable) {
+-                        t.log()
+-                    }
+-                }
+-            }
++    override fun onModuleLoaded(param: ModuleLoadedParam) {
++        EzXposed.initOnModuleLoaded(this, param)
++        EzXposed.initModuleResources()
++        // 先暴露框架接口，config 的 lazy 初始化依赖它读取 RemotePreferences
++        ModuleContext.xposedInterface = this
++        LogTools.init(config.outLog)
++    }
+ 
+-            BuildConfig.APPLICATION_ID -> {
+-                initHooks(Self())
+-            }
+-        }
++    @SuppressLint("MissingPermission")
++    override fun onPackageLoaded(param: PackageLoadedParam) {
++        if (param.packageName != TARGET_PACKAGE) return
++        EzXposed.initOnPackageLoaded(param)
+     }
+ 
+-    override fun initZygote(startupParam: IXposedHookZygoteInit.StartupParam) {
+-        EzXHelper.initZygote(startupParam)
++    override fun onPackageReady(param: PackageReadyParam) {
++        if (param.packageName != TARGET_PACKAGE) return
++        // 初始化反射 ClassLoader，后续 loadClassOrNull 才能找到 SystemUI 的类
++        EzXposed.initOnPackageReady(param)
++
+         if (!config.masterSwitch) {
+-            moduleRes.getString(R.string.master_off).log()
++            moduleString(R.string.master_off).log()
+             return
+         }
++        "${BuildConfig.APPLICATION_ID} - ${BuildConfig.VERSION_NAME}(${BuildConfig.VERSION_CODE}[${Locale.getDefault().language}] *${BuildConfig.BUILD_TYPE})".log()
++
++        if (config.testMode) {
++            moduleString(R.string.hook_page).log()
++            initHooks(SystemUITest())
++        } else {
++            moduleString(R.string.lyric_mode).log()
++            try {
++                initHooks(SystemUILyric())
++            } catch (t: Throwable) {
++                t.log()
++            }
++        }
+     }
+ 
+-    private fun initHooks(vararg hook: BaseHook) {
+-        hook.forEach {
++    private fun moduleString(id: Int): String = EzXposed.moduleRes.getString(id)
++
++    private fun initHooks(vararg hooks: BaseHook) {
++        hooks.forEach {
+             try {
+-                if (it.isInit) return
++                if (it.isInit) return@forEach
+                 it.init()
+                 it.isInit = true
+-                "${moduleRes.getString(R.string.hook_succeeded)}:${it.javaClass.simpleName}".log()
++                "${moduleString(R.string.hook_succeeded)}:${it.javaClass.simpleName}".log()
+             } catch (e: Exception) {
+-                "${moduleRes.getString(R.string.hook_failed)}:${it.javaClass.simpleName}".log()
++                "${moduleString(R.string.hook_failed)}:${it.javaClass.simpleName}".log()
+                 e.log()
+             }
+         }
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/app/src/main/kotlin/statusbar/lyric/hook/module/Self.kt b/app/src/main/kotlin/statusbar/lyric/hook/ModuleContext.kt
+similarity index 60%
+rename from app/src/main/kotlin/statusbar/lyric/hook/module/Self.kt
+rename to app/src/main/kotlin/statusbar/lyric/hook/ModuleContext.kt
+index 0ce4013..5755662 100644
+--- a/app/src/main/kotlin/statusbar/lyric/hook/module/Self.kt
++++ b/app/src/main/kotlin/statusbar/lyric/hook/ModuleContext.kt
+@@ -20,20 +20,18 @@
+  * <https://github.com/Block-Network/StatusBarLyric/blob/main/LICENSE>.
+  */
+ 
+-package statusbar.lyric.hook.module
++package statusbar.lyric.hook
+ 
+-import com.github.kyuubiran.ezxhelper.ClassUtils.loadClassOrNull
+-import com.github.kyuubiran.ezxhelper.HookFactory.`-Static`.createHook
+-import com.github.kyuubiran.ezxhelper.finders.MethodFinder.`-Static`.methodFinder
+-import statusbar.lyric.hook.BaseHook
+-import statusbar.lyric.tools.Tools.isNotNull
++import io.github.libxposed.api.XposedInterface
+ 
+-class Self : BaseHook() {
+-    override fun init() {
+-        loadClassOrNull("statusbar.lyric.tools.ActivityTools").isNotNull {
+-            it.methodFinder().filterByName("isHook").first().createHook {
+-                returnConstant(true)
+-            }
+-        }
+-    }
+-}
+\ No newline at end of file
++/**
++ * 模块侧（SystemUI 进程）持有的框架接口。
++ *
++ * libxposed API 102 现代模块在 [MainHook.onModuleLoaded] 时拿到 [XposedInterface]，
++ * 通过它调用 [XposedInterface.getRemotePreferences] 读取应用侧写入的配置，
++ * 取代已失效的 legacy XSharedPreferences。
++ */
++object ModuleContext {
++    @Volatile
++    var xposedInterface: XposedInterface? = null
++}
+diff --git a/app/src/main/kotlin/statusbar/lyric/hook/module/SystemUILyric.kt b/app/src/main/kotlin/statusbar/lyric/hook/module/SystemUILyric.kt
+index 8938b82..19d61ea 100644
+--- a/app/src/main/kotlin/statusbar/lyric/hook/module/SystemUILyric.kt
++++ b/app/src/main/kotlin/statusbar/lyric/hook/module/SystemUILyric.kt
+@@ -23,7 +23,6 @@
+ package statusbar.lyric.hook.module
+ 
+ import android.annotation.SuppressLint
+-import android.app.AndroidAppHelper
+ import android.app.Application
+ import android.content.BroadcastReceiver
+ import android.content.Context
+@@ -37,11 +36,12 @@ import android.graphics.PorterDuff
+ import android.graphics.Shader
+ import android.graphics.Typeface
+ import android.graphics.drawable.GradientDrawable
+-import android.media.session.PlaybackState
++import android.graphics.BitmapFactory
+ import android.os.Build
+ import android.os.Handler
+ import android.os.Looper
+ import android.os.Message
++import android.util.Base64
+ import android.util.DisplayMetrics
+ import android.util.TypedValue
+ import android.view.Gravity
+@@ -53,17 +53,20 @@ import android.widget.LinearLayout
+ import android.widget.TextView
+ import androidx.core.graphics.toColorInt
+ import androidx.core.util.Consumer
+-import com.github.kyuubiran.ezxhelper.ClassUtils.loadClassOrNull
+-import com.github.kyuubiran.ezxhelper.EzXHelper.moduleRes
+-import com.github.kyuubiran.ezxhelper.HookFactory
+-import com.github.kyuubiran.ezxhelper.HookFactory.`-Static`.createHook
+-import com.github.kyuubiran.ezxhelper.ObjectHelper.Companion.objectHelper
+-import com.github.kyuubiran.ezxhelper.finders.ConstructorFinder.`-Static`.constructorFinder
+-import com.github.kyuubiran.ezxhelper.finders.MethodFinder.`-Static`.methodFinder
+-import com.hchen.superlyricapi.ISuperLyric
+-import com.hchen.superlyricapi.SuperLyricData
+-import com.hchen.superlyricapi.SuperLyricTool
+-import com.hchen.superlyricapi.SuperLyricTool.base64ToBitmap
++import io.github.kyuubiran.ezxhelper.core.util.ClassUtil.loadClassOrNull
++import io.github.kyuubiran.ezxhelper.xposed.EzXposed
++import io.github.kyuubiran.ezxhelper.xposed.EzXposed.moduleRes
++import io.github.kyuubiran.ezxhelper.xposed.dsl.HookFactory
++import io.github.kyuubiran.ezxhelper.xposed.dsl.HookFactory.`-Static`.createHook
++import io.github.kyuubiran.ezxhelper.core.helper.ObjectHelper.`-Static`.objectHelper
++import io.github.kyuubiran.ezxhelper.core.finder.ConstructorFinder.`-Static`.constructorFinder
++import io.github.kyuubiran.ezxhelper.core.finder.MethodFinder.`-Static`.methodFinder
++import com.hchen.superlyricapi.LyricListener
++import com.hchen.superlyricapi.LyricView
++import com.hchen.superlyricapi.Receiver.RegisterResult
++import com.hchen.superlyricapi.SuperLyric
++import com.hchen.superlyricapi.model.PlaybackState
++import com.hchen.superlyricapi.model.Stop
+ import statusbar.lyric.R
+ import statusbar.lyric.config.XposedOwnSP.config
+ import statusbar.lyric.hook.BaseHook
+@@ -97,7 +100,7 @@ import kotlin.math.abs
+ import kotlin.math.min
+ 
+ class SystemUILyric : BaseHook() {
+-    private val context: Context by lazy { AndroidAppHelper.currentApplication() }
++    private val context: Context by lazy { EzXposed.appContext }
+ 
+     private var lastLyric: String = ""
+     private var lastColor: Int by observableChange(Color.WHITE) { oldValue, newValue ->
+@@ -124,6 +127,18 @@ class SystemUILyric : BaseHook() {
+             }
+         }
+     }
++    /** 替代旧版 SuperLyricTool.base64ToBitmap()，仅解码本地配置图标。 */
++    private fun base64ToBitmap(base64: String): android.graphics.Bitmap? = try {
++        if (base64.isEmpty()) {
++            null
++        } else {
++            val bytes = Base64.decode(base64, Base64.DEFAULT)
++            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
++        }
++    } catch (t: Throwable) {
++        null
++    }
++
+     private var lastBase64Icon: String by observableChange("") { _, newValue ->
+         goMainThread {
+             base64ToBitmap(newValue).isNotNull {
+@@ -313,7 +328,7 @@ class SystemUILyric : BaseHook() {
+                     if (!isMusicPlaying) return@after
+ 
+                     val mIconTint =
+-                        hookParam.thisObject.objectHelper().getObjectOrNullAs<Int>("mIconTint")
++                        hookParam.thisObject.objectHelper().getObjectOrNull("mIconTint") as? Int
+                     lastColor = mIconTint ?: Color.BLACK
+                 }
+             }
+@@ -330,7 +345,7 @@ class SystemUILyric : BaseHook() {
+                         if (mode == 0) "mNotificationIconArea" else "mNotificationIconAreaInner"
+                     if (clazz.simpleName == name) {
+                         hookParam.thisObject.objectHelper {
+-                            notificationIconArea = this.getObjectOrNullAs<View>(method)!!
++                            notificationIconArea = (getObjectOrNull(method) as? View)!!
+                         }
+                     } else {
+                         notificationIconArea =
+@@ -595,63 +610,85 @@ class SystemUILyric : BaseHook() {
+         }
+     }
+     private var lastRunnable: Runnable? = null
+-    private val showTitleConsumer: Consumer<SuperLyricData> = object : Consumer<SuperLyricData> {
+-        override fun accept(value: SuperLyricData) {
++    private val showTitleConsumer: Consumer<String> = object : Consumer<String> {
++        override fun accept(value: String) {
+             if (!isMusicPlaying) return
+-            if (playingApp != value.packageName) return
++            this@SystemUILyric.title = value
++        }
++    }
+ 
+-            this@SystemUILyric.title = value.title
++    /** 新的歌词监听器，替代旧版 ISuperLyric.Stub()。 */
++    private val lyricListener: LyricListener = object : LyricListener {
++        override fun onLyric(view: LyricView) = handleLyric(view)
++
++        override fun onStop(stop: Stop) {
++            if (!isReady) return
++            // 暂停不触发 onStop，无需旧版 BUFFERING 过滤
++            if (playingApp.isNotEmpty() && playingApp != stop.publisher) return
++
++            lastLyric = ""
++            playingApp = ""
++            isMusicPlaying = false
++            if (lastRunnable.isNotNull()) handler.removeCallbacks(lastRunnable!!)
++            if (handler.hasMessages(timeoutRestore)) handler.removeMessages(timeoutRestore)
++            updateLyricState(showLyric = false)
+         }
+     }
+ 
+-    @SuppressLint("UnspecifiedRegisterReceiverFlag")
+-    private fun registerSuperLyric(context: Context) {
+-        SuperLyricTool.registerSuperLyric(context, object : ISuperLyric.Stub() {
+-            override fun onStop(data: SuperLyricData?) {
+-                if (data == null) return
+-                if (!isReady) return
+-                if (data.playbackState?.state == PlaybackState.STATE_BUFFERING) return
+-                if (playingApp.isNotEmpty() && playingApp != data.packageName) return
++    private fun handleLyric(view: LyricView) {
++        val line = view.line ?: return
++        if (!isReady) return
++
++        val publisher = view.publisher
++        playingApp = publisher ?: ""
++        val doc = view.lyric
++
++        // 标题逻辑（对应旧版 isExistMediaMetadata + title/artist/album）
++        if (config.titleSwitch && doc.title.isNotBlank()) {
++            if (lastArtist != doc.artist || lastAlbum != doc.album) {
++                lastArtist = doc.artist
++                lastAlbum = doc.album
+ 
+-                lastLyric = ""
+-                playingApp = ""
+-                isMusicPlaying = false
+                 if (lastRunnable.isNotNull()) handler.removeCallbacks(lastRunnable!!)
+-                if (handler.hasMessages(timeoutRestore)) handler.removeMessages(timeoutRestore)
+-                updateLyricState(showLyric = false)
++                lastRunnable = Runnable { showTitleConsumer.accept(doc.title) }
++
++                ("Title: " + doc.title + ", Artist: " + lastArtist + ", Album: " + lastAlbum).log()
+             }
++        }
+ 
+-            override fun onSuperLyric(data: SuperLyricData?) {
+-                if (data == null) return
+-                if (!isReady) return
++        // 当前行文本（对应旧版 data.lyric）
++        val text = line.text
++        if (text.isEmpty()) return
+ 
+-                playingApp = data.packageName
+-                if (data.isExistMediaMetadata) {
+-                    if (config.titleSwitch) {
+-                        if (lastArtist != data.artist || lastAlbum != data.album) {
+-                            lastArtist = data.artist
+-                            lastAlbum = data.album
++        // 播放态：暂停/停止/错误视为非播放，其余（含 BUFFERING）视为播放
++        isMusicPlaying = view.state?.let {
++            it != PlaybackState.PAUSED && it != PlaybackState.STOPPED && it != PlaybackState.ERROR
++        } ?: true
+ 
+-                            if (lastRunnable.isNotNull()) handler.removeCallbacks(lastRunnable!!)
+-                            lastRunnable = Runnable { showTitleConsumer.accept(data) }
++        lastLyric = text
++        if (lastRunnable.isNotNull()) handler.postDelayed(lastRunnable!!, 800)
+ 
+-                            ("Title: " + data.title + ", Artist: " + lastArtist + ", Album: " + lastAlbum).log()
+-                        }
+-                    }
+-                }
+-                if (data.lyric.isEmpty()) return
+-                isMusicPlaying = true
+-                lastLyric = data.lyric
+-                if (lastRunnable.isNotNull()) handler.postDelayed(lastRunnable!!, 800)
+-
+-                changeIcon(data)
+-                updateLyricState(delay = data.delay)
+-                if (handler.hasMessages(timeoutRestore)) {
+-                    handler.removeMessages(timeoutRestore)
+-                    handler.sendEmptyMessageDelayed(timeoutRestore, 10000L)
+-                } else handler.sendEmptyMessageDelayed(timeoutRestore, 10000L)
+-            }
+-        })
++        changeIcon(publisher)
++
++        // 行剩余时间（对应旧版 data.delay）：4.0 无 positionAt()，用快照近似
++        val delay = (line.end - view.position).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
++        updateLyricState(delay = delay)
++
++        if (handler.hasMessages(timeoutRestore)) {
++            handler.removeMessages(timeoutRestore)
++            handler.sendEmptyMessageDelayed(timeoutRestore, 10000L)
++        } else handler.sendEmptyMessageDelayed(timeoutRestore, 10000L)
++    }
++
++    @SuppressLint("UnspecifiedRegisterReceiverFlag")
++    private fun registerSuperLyric(context: Context) {
++        // register() 是阻塞式 binder 调用，必须放到后台线程。
++        // 4.0 注册时服务端若有在播会话会主动推一次 FULL，无需再调 latest()；
++        // 且 4.0 的 latest() 走反射解码，曾被宿主激进 R8 裁掉构造器导致 SystemUI 崩溃。
++        Thread {
++            val result = SuperLyric.receiver().register(lyricListener)
++            "Register SuperLyric: $result".log()
++        }.start()
+ 
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+             context.registerReceiver(
+@@ -736,17 +773,13 @@ class SystemUILyric : BaseHook() {
+         }
+     }
+ 
+-    // 更改图标
+-    private fun changeIcon(it: SuperLyricData) {
++    // 更改图标（4.0 已移除动态封面，仅保留配置兜底）
++    private fun changeIcon(publisher: String?) {
+         if (!iconSwitch) return
+         if (!isMusicPlaying) return
+ 
+         lastBase64Icon = config.changeAllIcons.ifEmpty {
+-            if (it.base64Icon != "") {
+-                it.base64Icon
+-            } else {
+-                config.getDefaultIcon(it.packageName)
+-            }
++            config.getDefaultIcon(publisher ?: "")
+         }
+     }
+ 
+diff --git a/app/src/main/kotlin/statusbar/lyric/hook/module/SystemUITest.kt b/app/src/main/kotlin/statusbar/lyric/hook/module/SystemUITest.kt
+index 86d915d..a8fcb64 100644
+--- a/app/src/main/kotlin/statusbar/lyric/hook/module/SystemUITest.kt
++++ b/app/src/main/kotlin/statusbar/lyric/hook/module/SystemUITest.kt
+@@ -34,10 +34,10 @@ import android.view.Gravity
+ import android.view.View
+ import android.widget.LinearLayout
+ import android.widget.TextView
+-import com.github.kyuubiran.ezxhelper.EzXHelper.moduleRes
+-import com.github.kyuubiran.ezxhelper.HookFactory.`-Static`.createHook
+-import com.github.kyuubiran.ezxhelper.finders.MethodFinder.`-Static`.methodFinder
+-import de.robv.android.xposed.XC_MethodHook
++import io.github.kyuubiran.ezxhelper.xposed.EzXposed.moduleRes
++import io.github.kyuubiran.ezxhelper.xposed.dsl.HookFactory.`-Static`.createHook
++import io.github.kyuubiran.ezxhelper.core.finder.MethodFinder.`-Static`.methodFinder
++import io.github.libxposed.api.XposedInterface.HookHandle
+ import statusbar.lyric.R
+ import statusbar.lyric.config.XposedOwnSP.config
+ import statusbar.lyric.data.Data
+@@ -53,7 +53,7 @@ import java.time.LocalDateTime
+ import java.util.Locale
+ 
+ class SystemUITest : BaseHook() {
+-    private lateinit var hook: XC_MethodHook.Unhook
++    private lateinit var hook: HookHandle
+     private var lastTime: Int = 0
+     lateinit var context: Context
+     lateinit var lastView: TextView
+diff --git a/app/src/main/kotlin/statusbar/lyric/hook/module/xiaomi/FocusNotifyController.kt b/app/src/main/kotlin/statusbar/lyric/hook/module/xiaomi/FocusNotifyController.kt
+index 1889752..5db58e3 100644
+--- a/app/src/main/kotlin/statusbar/lyric/hook/module/xiaomi/FocusNotifyController.kt
++++ b/app/src/main/kotlin/statusbar/lyric/hook/module/xiaomi/FocusNotifyController.kt
+@@ -26,11 +26,11 @@ import android.graphics.Rect
+ import android.os.Message
+ import android.view.MotionEvent
+ import android.widget.FrameLayout
+-import com.github.kyuubiran.ezxhelper.ClassUtils
+-import com.github.kyuubiran.ezxhelper.EzXHelper
+-import com.github.kyuubiran.ezxhelper.HookFactory.`-Static`.createHook
+-import com.github.kyuubiran.ezxhelper.finders.ConstructorFinder.`-Static`.constructorFinder
+-import com.github.kyuubiran.ezxhelper.finders.MethodFinder.`-Static`.methodFinder
++import io.github.kyuubiran.ezxhelper.core.util.ClassUtil
++import io.github.kyuubiran.ezxhelper.xposed.EzXposed
++import io.github.kyuubiran.ezxhelper.xposed.dsl.HookFactory.`-Static`.createHook
++import io.github.kyuubiran.ezxhelper.core.finder.ConstructorFinder.`-Static`.constructorFinder
++import io.github.kyuubiran.ezxhelper.core.finder.MethodFinder.`-Static`.methodFinder
+ import statusbar.lyric.R
+ import statusbar.lyric.config.XposedOwnSP
+ import statusbar.lyric.hook.module.SystemUILyric
+@@ -57,8 +57,8 @@ class FocusNotifyController {
+             if (!XiaomiUtils.isXiaomi) return
+             if (!XposedOwnSP.config.automateFocusedNotice) return
+ 
+-            EzXHelper.moduleRes.getString(R.string.automate_focused_notice).log()
+-            ClassUtils.loadClassOrNull("com.android.systemui.statusbar.phone.FocusedNotifPromptController").isNotNull {
++            EzXposed.moduleRes.getString(R.string.automate_focused_notice).log()
++            ClassUtil.loadClassOrNull("com.android.systemui.statusbar.phone.FocusedNotifPromptController").isNotNull {
+                 it.constructorFinder().singleOrNull().ifNotNull { constructor ->
+                     constructor.createHook {
+                         after { hook ->
+@@ -83,7 +83,7 @@ class FocusNotifyController {
+             }
+ 
+             val shouldShowMethod =
+-                ClassUtils.loadClassOrNull("com.android.systemui.statusbar.phone.FocusedNotifPromptController").ifNotNull {
++                ClassUtil.loadClassOrNull("com.android.systemui.statusbar.phone.FocusedNotifPromptController").ifNotNull {
+                     it.declaredMethods.singleOrNull { method -> method.name == "shouldShow" }
+                 }
+             if (shouldShowMethod.isNotNull()) {
+@@ -111,7 +111,7 @@ class FocusNotifyController {
+                 }
+             } else {
+                 canHideFocusNotify = false
+-                ClassUtils.loadClassOrNull("com.android.systemui.statusbar.phone.FocusedNotifPromptController$2").isNotNull {
++                ClassUtil.loadClassOrNull("com.android.systemui.statusbar.phone.FocusedNotifPromptController$2").isNotNull {
+                     it.methodFinder().filterByName("handleMessage").single().createHook {
+                         before { hook ->
+                             val message = hook.args[0] as Message
+diff --git a/app/src/main/kotlin/statusbar/lyric/hook/module/xiaomi/XiaomiHooks.kt b/app/src/main/kotlin/statusbar/lyric/hook/module/xiaomi/XiaomiHooks.kt
+index 13d2a0e..9613111 100644
+--- a/app/src/main/kotlin/statusbar/lyric/hook/module/xiaomi/XiaomiHooks.kt
++++ b/app/src/main/kotlin/statusbar/lyric/hook/module/xiaomi/XiaomiHooks.kt
+@@ -25,12 +25,12 @@ package statusbar.lyric.hook.module.xiaomi
+ import android.os.Build
+ import android.view.View
+ import android.widget.TextView
+-import com.github.kyuubiran.ezxhelper.ClassUtils.loadClassOrNull
+-import com.github.kyuubiran.ezxhelper.EzXHelper.moduleRes
+-import com.github.kyuubiran.ezxhelper.HookFactory.`-Static`.createHook
+-import com.github.kyuubiran.ezxhelper.ObjectHelper.Companion.objectHelper
+-import com.github.kyuubiran.ezxhelper.finders.ConstructorFinder.`-Static`.constructorFinder
+-import com.github.kyuubiran.ezxhelper.finders.MethodFinder.`-Static`.methodFinder
++import io.github.kyuubiran.ezxhelper.core.util.ClassUtil.loadClassOrNull
++import io.github.kyuubiran.ezxhelper.xposed.EzXposed.moduleRes
++import io.github.kyuubiran.ezxhelper.xposed.dsl.HookFactory.`-Static`.createHook
++import io.github.kyuubiran.ezxhelper.core.helper.ObjectHelper.`-Static`.objectHelper
++import io.github.kyuubiran.ezxhelper.core.finder.ConstructorFinder.`-Static`.constructorFinder
++import io.github.kyuubiran.ezxhelper.core.finder.MethodFinder.`-Static`.methodFinder
+ import statusbar.lyric.R
+ import statusbar.lyric.config.XposedOwnSP.config
+ import statusbar.lyric.hook.module.SystemUILyric
+@@ -134,7 +134,7 @@ class XiaomiHooks {
+                                         method.createHook {
+                                             after { hookParam ->
+                                                 hookParam.thisObject.objectHelper {
+-                                                    setPadClockView(this.getObjectOrNullAs<View>("mPadClockView"))
++                                                    setPadClockView(this.getObjectOrNull("mPadClockView") as? View)
+                                                 }
+                                             }
+                                         }
+@@ -158,7 +158,7 @@ class XiaomiHooks {
+                                         val clazz = hookParam.thisObject::class.java
+                                         if (clazz.simpleName == "KeyguardStatusBarView") {
+                                             hookParam.thisObject.objectHelper {
+-                                                setCarrierLabel(this.getObjectOrNullAs<View>("mCarrierLabel"))
++                                                setCarrierLabel(this.getObjectOrNull("mCarrierLabel") as? View)
+                                             }
+                                         } else {
+                                             setCarrierLabel(clazz.superclass.getField("mCarrierLabel").get(hookParam.thisObject) as View)
+diff --git a/app/src/main/kotlin/statusbar/lyric/tools/ActivityTools.kt b/app/src/main/kotlin/statusbar/lyric/tools/ActivityTools.kt
+index d6c4a0a..2216f0d 100644
+--- a/app/src/main/kotlin/statusbar/lyric/tools/ActivityTools.kt
++++ b/app/src/main/kotlin/statusbar/lyric/tools/ActivityTools.kt
+@@ -30,6 +30,7 @@ import android.widget.Toast
+ import androidx.core.graphics.toColorInt
+ import androidx.core.net.toUri
+ import statusbar.lyric.MainActivity
++import statusbar.lyric.ModuleApp
+ import statusbar.lyric.R
+ import statusbar.lyric.data.Data
+ import statusbar.lyric.tools.LogTools.log
+@@ -41,7 +42,14 @@ object ActivityTools {
+ 
+     lateinit var dataList: ArrayList<Data>
+ 
+-    fun isHook(): Boolean = false
++    /**
++     * 模块是否被激活。
++     *
++     * libxposed API 102 的 MODERN 模块不再注入自身进程，老版本
++     * "hook 自己把 isModuleActive 改成 true" 的检测失效。改用框架服务是否连上判定：
++     * 框架只向「非 legacy + 已启用」的模块应用推送服务 Binder。
++     */
++    fun isHook(): Boolean = ModuleApp.serviceConnected
+ 
+     fun changeConfig(type: String = "normal", path: String = "") {
+         Thread {
+diff --git a/app/src/main/kotlin/statusbar/lyric/tools/ConfigTools.kt b/app/src/main/kotlin/statusbar/lyric/tools/ConfigTools.kt
+index af5b6b5..2f83210 100644
+--- a/app/src/main/kotlin/statusbar/lyric/tools/ConfigTools.kt
++++ b/app/src/main/kotlin/statusbar/lyric/tools/ConfigTools.kt
+@@ -24,32 +24,31 @@ package statusbar.lyric.tools
+ 
+ import android.annotation.SuppressLint
+ import android.content.SharedPreferences
+-import de.robv.android.xposed.XSharedPreferences
+ import statusbar.lyric.tools.Tools.isNull
+ 
+ class ConfigTools {
+-    private var xSP: XSharedPreferences? = null
+     private var mSP: SharedPreferences? = null
+     private var mSPEditor: SharedPreferences.Editor? = null
+ 
+-    constructor(xSharedPreferences: XSharedPreferences?) {
+-        xSP = xSharedPreferences
+-        mSP = xSharedPreferences
+-    }
+-
+     @SuppressLint("CommitPrefEdits")
+     constructor(sharedPreferences: SharedPreferences) {
+         mSP = sharedPreferences
+-        mSPEditor = sharedPreferences.edit()
++        // libxposed RemotePreferences 是只读实现，调用 edit() 会抛
++        // UnsupportedOperationException: Read only implementation。
++        // 模块侧只需读取配置，editor 拿不到时置空即可，写入操作优雅降级。
++        mSPEditor = try {
++            sharedPreferences.edit()
++        } catch (_: UnsupportedOperationException) {
++            null
++        }
+     }
+ 
++    /**
++     * libxposed RemotePreferences 每次读取都实时同步远端，无需手动 reload。
++     * 保留空实现以兼容 Config.update() 调用点。
++     */
+     fun reload() {
+-        xSP.isNull {
+-            xSP = Tools.getPref("Lyric_Config")
+-            mSP = xSP
+-            return
+-        }
+-        xSP?.reload()
++        // no-op: RemotePreferences is always live
+     }
+ 
+     fun put(key: String?, any: Any) {
+diff --git a/app/src/main/kotlin/statusbar/lyric/tools/Tools.kt b/app/src/main/kotlin/statusbar/lyric/tools/Tools.kt
+index 31dcb59..c429243 100644
+--- a/app/src/main/kotlin/statusbar/lyric/tools/Tools.kt
++++ b/app/src/main/kotlin/statusbar/lyric/tools/Tools.kt
+@@ -35,9 +35,11 @@ import android.view.View
+ import android.widget.LinearLayout
+ import android.widget.TextView
+ import android.widget.Toast
+-import com.github.kyuubiran.ezxhelper.EzXHelper
+-import de.robv.android.xposed.XSharedPreferences
+-import de.robv.android.xposed.XposedHelpers
++import io.github.kyuubiran.ezxhelper.core.util.ObjectUtil.getObject
++import io.github.kyuubiran.ezxhelper.core.util.ObjectUtil.getObjectOrNull
++import io.github.kyuubiran.ezxhelper.core.util.ObjectUtil.invokeMethodBestMatch
++import io.github.kyuubiran.ezxhelper.core.util.ObjectUtil.setObject
++import io.github.kyuubiran.ezxhelper.xposed.EzXposed
+ import statusbar.lyric.BuildConfig
+ import statusbar.lyric.MainActivity
+ import statusbar.lyric.R
+@@ -125,7 +127,7 @@ object Tools {
+         val parentViewId = XposedOwnSP.config.parentViewId
+         val textSize = XposedOwnSP.config.textSize
+         if (textViewClassName.isEmpty() || parentViewClassName.isEmpty() || textViewId == 0 || parentViewId == 0 || textSize == 0f) {
+-            EzXHelper.moduleRes.getString(R.string.load_class_empty).log()
++            EzXposed.moduleRes.getString(R.string.load_class_empty).log()
+             return false
+         }
+         if (this is TextView) {
+@@ -168,22 +170,13 @@ object Tools {
+ 
+     fun String.dispose() = this.regexReplace(" ", "").regexReplace("\n", "")
+ 
+-    fun getPref(key: String): XSharedPreferences? {
+-        return try {
+-            val pref = XSharedPreferences(BuildConfig.APPLICATION_ID, key)
+-            if (pref.file.canRead()) pref else null
+-        } catch (e: Throwable) {
+-            e.log()
+-            null
+-        }
+-    }
+-
+     fun getSP(context: Context, key: String): SharedPreferences {
+-        @Suppress("DEPRECATION", "WorldReadableFiles")
++        // MODE_WORLD_READABLE 自 Android 7.0 起被禁止（高版本直接抛
++        // SecurityException: MODE_WORLD_READABLE no longer supported）。
++        // API 102 下配置共享改由 ConfigBridge 经 libxposed RemotePreferences
++        // 上报，无需再依赖 world-readable 文件权限。
+         return context.createDeviceProtectedStorageContext()
+-            .getSharedPreferences(
+-                key, if (isHook()) Context.MODE_WORLD_READABLE else Context.MODE_PRIVATE
+-            )
++            .getSharedPreferences(key, Context.MODE_PRIVATE)
+     }
+ 
+     fun shell(command: String, isSu: Boolean) {
+@@ -246,7 +239,7 @@ object Tools {
+     fun Any?.isNotNull() = this != null
+ 
+     fun Any.getObjectField(fieldName: String): Any? {
+-        return XposedHelpers.getObjectField(this, fieldName)
++        return getObject(this, fieldName)
+     }
+ 
+     fun Any.getSuperObjectField(fieldName: String): Any? {
+@@ -273,7 +266,12 @@ object Tools {
+ 
+     fun Any?.existField(fieldName: String): Boolean {
+         if (this == null) return false
+-        return XposedHelpers.findFieldIfExists(this.javaClass, fieldName).isNotNull()
++        return try {
++            this.javaClass.getDeclaredField(fieldName)
++            true
++        } catch (_: NoSuchFieldException) {
++            false
++        }
+     }
+ 
+     fun Any?.existMethod(methodName: String): Boolean {
+@@ -281,18 +279,14 @@ object Tools {
+     }
+ 
+     fun Any.getObjectFieldIfExist(fieldName: String): Any? {
+-        return try {
+-            XposedHelpers.getObjectField(this, fieldName)
+-        } catch (_: Throwable) {
+-            null
+-        }
++        return getObjectOrNull(this, fieldName)
+     }
+ 
+     fun Any.setObjectField(fieldName: String, value: Any?) {
+-        XposedHelpers.setObjectField(this, fieldName, value)
++        setObject(this, fieldName, value)
+     }
+ 
+     fun Any.callMethod(methodName: String, vararg args: Any): Any? {
+-        return XposedHelpers.callMethod(this, methodName, *args)
++        return invokeMethodBestMatch(this, methodName, null, *args)
+     }
+ }
+diff --git a/app/src/main/kotlin/statusbar/lyric/ui/page/AboutPage.kt b/app/src/main/kotlin/statusbar/lyric/ui/page/AboutPage.kt
+new file mode 100644
+index 0000000..0eaf200
+--- /dev/null
++++ b/app/src/main/kotlin/statusbar/lyric/ui/page/AboutPage.kt
+@@ -0,0 +1,476 @@
++/*
++ * StatusBarLyric
++ * Copyright (C) 2021-2022 fkj@fkj233.cn
++ * https://github.com/Block-Network/StatusBarLyric
++ *
++ * This software is free opensource software: you can redistribute it
++ * and/or modify it under the terms of the GNU General Public License
++ * as published by the Free Software Foundation; either
++ * version 3 of the License, or any later version and our eula as
++ * published by Block-Network contributors.
++ *
++ * This software is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * and eula along with this software.  If not, see
++ * <https://www.gnu.org/licenses/>
++ * <https://github.com/Block-Network/StatusBarLyric/blob/main/LICENSE>.
++ */
++
++package statusbar.lyric.ui.page
++
++import android.annotation.SuppressLint
++import android.os.Build
++import androidx.compose.foundation.background
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.WindowInsets
++import androidx.compose.foundation.layout.WindowInsetsSides
++import androidx.compose.foundation.layout.asPaddingValues
++import androidx.compose.foundation.layout.captionBar
++import androidx.compose.foundation.layout.displayCutout
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.navigationBars
++import androidx.compose.foundation.layout.offset
++import androidx.compose.foundation.layout.only
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.layout.statusBars
++import androidx.compose.foundation.layout.width
++import androidx.compose.foundation.layout.windowInsetsPadding
++import androidx.compose.foundation.lazy.LazyColumn
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.remember
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.input.nestedscroll.nestedScroll
++import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import androidx.compose.ui.util.lerp
++import androidx.navigation.NavController
++import dev.chrisbanes.haze.HazeState
++import dev.chrisbanes.haze.HazeStyle
++import dev.chrisbanes.haze.HazeTint
++import dev.chrisbanes.haze.hazeEffect
++import dev.chrisbanes.haze.hazeSource
++import statusbar.lyric.BuildConfig
++import statusbar.lyric.R
++import statusbar.lyric.tools.ActivityTools
++import statusbar.lyric.tools.Tools.buildTime
++import statusbar.lyric.tools.Tools.getPhoneName
++import statusbar.lyric.tools.Tools.uppercaseFirstChar
++import top.yukonga.miuix.kmp.basic.Card
++import top.yukonga.miuix.kmp.basic.Icon
++import top.yukonga.miuix.kmp.basic.IconButton
++import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
++import top.yukonga.miuix.kmp.basic.Scaffold
++import top.yukonga.miuix.kmp.basic.SmallTitle
++import top.yukonga.miuix.kmp.basic.Text
++import top.yukonga.miuix.kmp.basic.TopAppBar
++import top.yukonga.miuix.kmp.basic.rememberTopAppBarState
++import top.yukonga.miuix.kmp.extra.SuperArrow
++import top.yukonga.miuix.kmp.icon.MiuixIcons
++import top.yukonga.miuix.kmp.icon.icons.useful.Back
++import top.yukonga.miuix.kmp.theme.MiuixTheme
++import top.yukonga.miuix.kmp.utils.getWindowSize
++import top.yukonga.miuix.kmp.utils.overScrollVertical
++
++@SuppressLint("ContextCastToActivity")
++@Composable
++fun AboutPage(navController: NavController) {
++    val scrollBehavior = MiuixScrollBehavior(rememberTopAppBarState())
++    val hazeState = remember { HazeState() }
++    val hazeStyle = HazeStyle(
++        backgroundColor = MiuixTheme.colorScheme.background,
++        tint = HazeTint(
++            MiuixTheme.colorScheme.background.copy(
++                if (scrollBehavior.state.collapsedFraction <= 0f) 1f
++                else lerp(1f, 0.67f, scrollBehavior.state.collapsedFraction)
++            )
++        )
++    )
++
++    Scaffold(
++        topBar = {
++            TopAppBar(
++                color = Color.Transparent,
++                modifier = Modifier
++                    .hazeEffect(hazeState) {
++                        style = hazeStyle
++                        blurRadius = 25.dp
++                        noiseFactor = 0f
++                    }
++                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Right))
++                    .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Right))
++                    .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
++                    .windowInsetsPadding(WindowInsets.captionBar.only(WindowInsetsSides.Top)),
++                title = stringResource(R.string.about),
++                scrollBehavior = scrollBehavior,
++                navigationIcon = {
++                    IconButton(
++                        modifier = Modifier.padding(start = 20.dp),
++                        onClick = { navController.popBackStack() }
++                    ) {
++                        Icon(
++                            imageVector = MiuixIcons.Useful.Back,
++                            contentDescription = "Back",
++                            tint = MiuixTheme.colorScheme.onBackground
++                        )
++                    }
++                },
++                defaultWindowInsetsPadding = false
++            )
++        },
++        popupHost = { null }
++    ) {
++        LazyColumn(
++            modifier = Modifier
++                .hazeSource(state = hazeState)
++                .height(getWindowSize().height.dp)
++                .overScrollVertical()
++                .nestedScroll(scrollBehavior.nestedScrollConnection)
++                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Right))
++                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Right)),
++            contentPadding = it,
++            overscrollEffect = null
++        ) {
++            item {
++                Column(Modifier.padding(top = 6.dp)) {
++                    // 应用头：蓝色圆角 Logo + 应用名 + 蓝色版本号
++                    Card(
++                        modifier = Modifier
++                            .fillMaxWidth()
++                            .padding(horizontal = 12.dp, vertical = 6.dp)
++                    ) {
++                        Row(
++                            modifier = Modifier.padding(16.dp),
++                            verticalAlignment = Alignment.CenterVertically
++                        ) {
++                            Box(
++                                modifier = Modifier
++                                    .size(56.dp)
++                                    .clip(RoundedCornerShape(15.dp))
++                                    .background(
++                                        androidx.compose.ui.graphics.Brush.linearGradient(
++                                            colors = listOf(
++                                                Color(0xFF4C8DFF),
++                                                Color(0xFF2E6BE6)
++                                            )
++                                        )
++                                    ),
++                                contentAlignment = Alignment.Center
++                            ) {
++                                Icon(
++                                    painter = painterResource(R.drawable.ic_song),
++                                    contentDescription = "App Icon",
++                                    tint = Color.White,
++                                    modifier = Modifier.size(32.dp)
++                                )
++                            }
++                            Spacer(Modifier.width(14.dp))
++                            Column {
++                                Text(
++                                    text = stringResource(R.string.app_name),
++                                    fontWeight = FontWeight.Bold,
++                                    fontSize = 17.sp
++                                )
++                                Spacer(Modifier.height(4.dp))
++                                Text(
++                                    text = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) ${
++                                        BuildConfig.BUILD_TYPE.uppercaseFirstChar()
++                                    }",
++                                    color = MiuixTheme.colorScheme.primary,
++                                    fontWeight = FontWeight.Medium,
++                                    fontSize = 13.sp
++                                )
++                            }
++                        }
++                    }
++
++                    // 软件介绍：带小标题
++                    Card(
++                        modifier = Modifier
++                            .fillMaxWidth()
++                            .padding(horizontal = 12.dp, vertical = 6.dp)
++                    ) {
++                        Column(Modifier.padding(16.dp)) {
++                            Text(
++                                text = stringResource(R.string.intro_title),
++                                fontWeight = FontWeight.Bold,
++                                fontSize = 14.sp
++                            )
++                            Spacer(Modifier.height(8.dp))
++                            Text(
++                                text = stringResource(R.string.app_introduction),
++                                fontSize = 13.sp,
++                                lineHeight = 21.sp
++                            )
++                        }
++                    }
++
++                    // 项目地址
++                    Card(
++                        modifier = Modifier
++                            .fillMaxWidth()
++                            .padding(horizontal = 12.dp, vertical = 6.dp)
++                    ) {
++                        SuperArrow(
++                            title = stringResource(R.string.project_url),
++                            onClick = {
++                                ActivityTools.openUrl("https://github.com/Block-Network/StatusBarLyric")
++                            }
++                        )
++                    }
++
++                    // 修改说明：蓝色左边框 + 浅蓝底引言块
++                    Card(
++                        modifier = Modifier
++                            .fillMaxWidth()
++                            .padding(horizontal = 12.dp, vertical = 6.dp)
++                    ) {
++                        Row(
++                            modifier = Modifier
++                                .padding(16.dp)
++                                .fillMaxWidth()
++                                .clip(RoundedCornerShape(8.dp))
++                                .background(MiuixTheme.colorScheme.primaryContainer)
++                        ) {
++                            Box(
++                                modifier = Modifier
++                                    .width(3.dp)
++                                    .height(56.dp)
++                                    .clip(RoundedCornerShape(2.dp))
++                                    .background(MiuixTheme.colorScheme.primary)
++                            )
++                            Text(
++                                text = stringResource(R.string.modification_note),
++                                color = MiuixTheme.colorScheme.onPrimaryContainer,
++                                fontSize = 12.5.sp,
++                                lineHeight = 20.sp,
++                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
++                            )
++                        }
++                    }
++
++                    // 信息（原设置页「信息」迁入）
++                    SmallTitle(
++                        text = stringResource(R.string.info),
++                        modifier = Modifier.padding(top = 6.dp)
++                    )
++                    Card(
++                        modifier = Modifier
++                            .fillMaxWidth()
++                            .padding(horizontal = 12.dp)
++                            .padding(bottom = 6.dp)
++                    ) {
++                        Column {
++                            InfoRow(stringResource(R.string.version_code), "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) ${BuildConfig.BUILD_TYPE.uppercaseFirstChar()}")
++                            InfoRow(stringResource(R.string.buildtime), buildTime)
++                            InfoRow(stringResource(R.string.currentdevice), "$getPhoneName (${Build.DEVICE}) SDK${Build.VERSION.SDK_INT}")
++                        }
++                    }
++
++                    Spacer(
++                        Modifier.height(
++                            WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
++                                    WindowInsets.captionBar.asPaddingValues().calculateBottomPadding()
++                        )
++                    )
++                }
++            }
++        }
++    }
++}
++
++@Composable
++private fun InfoRow(label: String, value: String) {
++    Row(
++        modifier = Modifier
++            .fillMaxWidth()
++            .padding(horizontal = 16.dp, vertical = 12.dp),
++        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.SpaceBetween,
++        verticalAlignment = Alignment.CenterVertically
++    ) {
++        Text(text = label, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, fontSize = 13.sp)
++        Text(text = value, fontWeight = FontWeight.Medium, fontSize = 13.sp, modifier = Modifier.padding(start = 12.dp))
++    }
++}
++
++@SuppressLint("ContextCastToActivity")
++@Composable
++fun ChangelogPage(navController: NavController) {
++    val scrollBehavior = MiuixScrollBehavior(rememberTopAppBarState())
++    val hazeState = remember { HazeState() }
++    val hazeStyle = HazeStyle(
++        backgroundColor = MiuixTheme.colorScheme.background,
++        tint = HazeTint(
++            MiuixTheme.colorScheme.background.copy(
++                if (scrollBehavior.state.collapsedFraction <= 0f) 1f
++                else lerp(1f, 0.67f, scrollBehavior.state.collapsedFraction)
++            )
++        )
++    )
++
++    Scaffold(
++        topBar = {
++            TopAppBar(
++                color = Color.Transparent,
++                modifier = Modifier
++                    .hazeEffect(hazeState) {
++                        style = hazeStyle
++                        blurRadius = 25.dp
++                        noiseFactor = 0f
++                    }
++                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Right))
++                    .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Right))
++                    .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
++                    .windowInsetsPadding(WindowInsets.captionBar.only(WindowInsetsSides.Top)),
++                title = stringResource(R.string.changelog),
++                scrollBehavior = scrollBehavior,
++                navigationIcon = {
++                    IconButton(
++                        modifier = Modifier.padding(start = 20.dp),
++                        onClick = { navController.popBackStack() }
++                    ) {
++                        Icon(
++                            imageVector = MiuixIcons.Useful.Back,
++                            contentDescription = "Back",
++                            tint = MiuixTheme.colorScheme.onBackground
++                        )
++                    }
++                },
++                defaultWindowInsetsPadding = false
++            )
++        },
++        popupHost = { null }
++    ) {
++        LazyColumn(
++            modifier = Modifier
++                .hazeSource(state = hazeState)
++                .height(getWindowSize().height.dp)
++                .overScrollVertical()
++                .nestedScroll(scrollBehavior.nestedScrollConnection)
++                .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Right))
++                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Right)),
++            contentPadding = it,
++            overscrollEffect = null
++        ) {
++            item {
++                Column(Modifier.padding(top = 6.dp)) {
++                    ChangelogBlock(
++                        version = "v8.0.1 (801)",
++                        entries = listOf(
++                            stringResource(R.string.changelog_801_1),
++                            stringResource(R.string.changelog_801_2)
++                        )
++                    )
++                    ChangelogBlock(
++                        version = "v8.0.0 (800)",
++                        entries = listOf(
++                            stringResource(R.string.changelog_800_1),
++                            stringResource(R.string.changelog_800_2),
++                            stringResource(R.string.changelog_800_3),
++                            stringResource(R.string.changelog_800_4)
++                        )
++                    )
++                    ChangelogBlock(
++                        version = "v7.3.0 (730)",
++                        entries = listOf(
++                            stringResource(R.string.changelog_730_1),
++                            stringResource(R.string.changelog_730_2),
++                            stringResource(R.string.changelog_730_3),
++                            stringResource(R.string.changelog_730_4)
++                        )
++                    )
++                    ChangelogBlock(
++                        version = "v7.2.0 (720)",
++                        entries = listOf(
++                            stringResource(R.string.changelog_720_1),
++                            stringResource(R.string.changelog_720_2)
++                        )
++                    )
++                    ChangelogBlock(
++                        version = "v7.1.0 (710)",
++                        entries = listOf(
++                            stringResource(R.string.changelog_710_1),
++                            stringResource(R.string.changelog_710_2)
++                        )
++                    )
++
++                    Spacer(
++                        Modifier.height(
++                            WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
++                                    WindowInsets.captionBar.asPaddingValues().calculateBottomPadding()
++                        )
++                    )
++                }
++            }
++        }
++    }
++}
++
++@Composable
++private fun ChangelogBlock(version: String, entries: List<String>) {
++    // 版本号单独成行
++    Text(
++        text = version,
++        color = MiuixTheme.colorScheme.primary,
++        fontWeight = FontWeight.Bold,
++        fontSize = 16.sp,
++        modifier = Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp)
++    )
++    // 空一行
++    Spacer(Modifier.height(14.dp))
++    Card(
++        modifier = Modifier
++            .fillMaxWidth()
++            .padding(horizontal = 12.dp)
++    ) {
++        Column {
++            entries.forEachIndexed { index, text ->
++                Row(
++                    modifier = Modifier.padding(
++                        horizontal = 16.dp,
++                        vertical = if (index == 0) 14.dp else 10.dp
++                    )
++                ) {
++                    // 圆形数字编号
++                    Box(
++                        modifier = Modifier
++                            .size(20.dp)
++                            .clip(RoundedCornerShape(10.dp))
++                            .background(MiuixTheme.colorScheme.primaryContainer),
++                        contentAlignment = Alignment.Center
++                    ) {
++                        Text(
++                            text = "${index + 1}",
++                            color = MiuixTheme.colorScheme.primary,
++                            fontWeight = FontWeight.Bold,
++                            fontSize = 11.sp
++                        )
++                    }
++                    Spacer(Modifier.width(10.dp))
++                    Text(
++                        text = text,
++                        fontSize = 13.sp,
++                        lineHeight = 20.sp,
++                        modifier = Modifier.padding(top = 1.dp)
++                    )
++                }
++            }
++            Spacer(Modifier.height(4.dp))
++        }
++    }
++}
+diff --git a/app/src/main/kotlin/statusbar/lyric/ui/page/ChoosePage.kt b/app/src/main/kotlin/statusbar/lyric/ui/page/ChoosePage.kt
+index 1767c5c..e7b3718 100644
+--- a/app/src/main/kotlin/statusbar/lyric/ui/page/ChoosePage.kt
++++ b/app/src/main/kotlin/statusbar/lyric/ui/page/ChoosePage.kt
+@@ -165,7 +165,8 @@ fun ChoosePage(
+                         }
+                     }
+                     SmallTitle(
+-                        text = stringResource(R.string.choose_page_tips)
++                        text = stringResource(R.string.choose_page_tips),
++                        textColor = MiuixTheme.colorScheme.primary,
+                     )
+                 }
+                 Spacer(
+diff --git a/app/src/main/kotlin/statusbar/lyric/ui/page/ExtendPage.kt b/app/src/main/kotlin/statusbar/lyric/ui/page/ExtendPage.kt
+index e62d18c..8cd6e0e 100644
+--- a/app/src/main/kotlin/statusbar/lyric/ui/page/ExtendPage.kt
++++ b/app/src/main/kotlin/statusbar/lyric/ui/page/ExtendPage.kt
+@@ -302,6 +302,7 @@ fun ExtendPage(
+                     }
+                     SmallTitle(
+                         text = stringResource(R.string.module_fifth),
++                        textColor = MiuixTheme.colorScheme.primary,
+                         modifier = Modifier.padding(top = 6.dp)
+                     )
+                     Card(
+diff --git a/app/src/main/kotlin/statusbar/lyric/ui/page/HomePage.kt b/app/src/main/kotlin/statusbar/lyric/ui/page/HomePage.kt
+index d4d3cc6..8123b57 100644
+--- a/app/src/main/kotlin/statusbar/lyric/ui/page/HomePage.kt
++++ b/app/src/main/kotlin/statusbar/lyric/ui/page/HomePage.kt
+@@ -24,8 +24,11 @@ package statusbar.lyric.ui.page
+ 
+ import android.widget.Toast
+ import androidx.compose.animation.AnimatedVisibility
+-import androidx.compose.foundation.Image
++import androidx.compose.foundation.background
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
+ import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
+ import androidx.compose.foundation.layout.Spacer
+ import androidx.compose.foundation.layout.WindowInsets
+ import androidx.compose.foundation.layout.WindowInsetsSides
+@@ -37,19 +40,26 @@ import androidx.compose.foundation.layout.height
+ import androidx.compose.foundation.layout.navigationBars
+ import androidx.compose.foundation.layout.only
+ import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
+ import androidx.compose.foundation.layout.statusBars
+ import androidx.compose.foundation.layout.windowInsetsPadding
+ import androidx.compose.foundation.lazy.LazyColumn
++import androidx.compose.foundation.shape.RoundedCornerShape
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
++import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.graphics.Brush
+ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.input.nestedscroll.nestedScroll
+ import androidx.compose.ui.res.painterResource
+ import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.text.font.FontWeight
+ import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
+ import androidx.compose.ui.util.lerp
+ import androidx.navigation.NavController
+ import dev.chrisbanes.haze.HazeState
+@@ -57,8 +67,9 @@ import dev.chrisbanes.haze.HazeStyle
+ import dev.chrisbanes.haze.HazeTint
+ import dev.chrisbanes.haze.hazeEffect
+ import dev.chrisbanes.haze.hazeSource
++import statusbar.lyric.BuildConfig
+ import statusbar.lyric.MainActivity
+-import statusbar.lyric.MainActivity.Companion.isLoad
++import statusbar.lyric.MainActivity.Companion.isLoadState
+ import statusbar.lyric.R
+ import statusbar.lyric.config.ActivityOwnSP.config
+ import statusbar.lyric.tools.ActivityTools
+@@ -72,6 +83,7 @@ import top.yukonga.miuix.kmp.basic.IconButton
+ import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+ import top.yukonga.miuix.kmp.basic.Scaffold
+ import top.yukonga.miuix.kmp.basic.SmallTitle
++import top.yukonga.miuix.kmp.basic.Text
+ import top.yukonga.miuix.kmp.basic.TopAppBar
+ import top.yukonga.miuix.kmp.basic.rememberTopAppBarState
+ import top.yukonga.miuix.kmp.extra.SuperArrow
+@@ -88,7 +100,11 @@ fun HomePage(
+     currentRoute: String
+ ) {
+     val scrollBehavior = MiuixScrollBehavior(rememberTopAppBarState())
+-    val masterSwitchState = remember { mutableStateOf(if (isLoad) config.masterSwitch else false) }
++    // 直接读取 State.value，使服务连接状态变化能驱动重组
++    val activated = isLoadState.value
++    // 开关显示配置真值，与激活状态解耦：框架服务 Binder 异步连接，冷启动瞬间
++    // serviceConnected=false，若据此硬编码 false 会把真实配置显示成关闭。
++    val masterSwitchState = remember { mutableStateOf(config.masterSwitch) }
+ 
+     val hazeState = remember { HazeState() }
+     val hazeStyle = HazeStyle(
+@@ -101,10 +117,12 @@ fun HomePage(
+         )
+     )
+ 
+-    LaunchedEffect(Unit) {
+-        if (!isLoad) {
+-            masterSwitchState.value = false
+-            config.masterSwitch = false
++    LaunchedEffect(activated) {
++        // 激活状态只驱动 UI 提示与开关可操作性，绝不反向写回持久化配置。
++        // 此前 !activated 时写 config.masterSwitch=false，会在冷启动 Binder 尚未
++        // 连上的瞬间把真实配置（远端 true）污染成 false，导致开关显示关闭而歌词正常。
++        if (activated) {
++            masterSwitchState.value = config.masterSwitch
+         }
+     }
+ 
+@@ -170,11 +188,56 @@ fun HomePage(
+                             .fillMaxWidth()
+                             .padding(horizontal = 12.dp, vertical = 6.dp)
+                     ) {
+-                        Image(
+-                            modifier = Modifier.fillMaxWidth(),
+-                            painter = painterResource(id = R.drawable.ic_home_background),
+-                            contentDescription = "Logo",
+-                        )
++                        Box(
++                            modifier = Modifier
++                                .fillMaxWidth()
++                                .clip(RoundedCornerShape(16.dp))
++                                .background(
++                                    Brush.linearGradient(
++                                        colors = listOf(
++                                            Color(0xFF4C8DFF),
++                                            Color(0xFF2E6BE6)
++                                        )
++                                    )
++                                )
++                        ) {
++                            Row(
++                                modifier = Modifier
++                                    .align(Alignment.CenterStart)
++                                    .padding(horizontal = 18.dp, vertical = 18.dp),
++                                verticalAlignment = Alignment.CenterVertically
++                            ) {
++                                Box(
++                                    modifier = Modifier
++                                        .size(52.dp)
++                                        .clip(RoundedCornerShape(14.dp))
++                                        .background(Color.White.copy(alpha = 0.16f)),
++                                    contentAlignment = Alignment.Center
++                                ) {
++                                    Icon(
++                                        painter = painterResource(R.drawable.ic_song),
++                                        contentDescription = "App Icon",
++                                        tint = Color.White,
++                                        modifier = Modifier.size(30.dp)
++                                    )
++                                }
++                                Spacer(Modifier.size(14.dp))
++                                Column {
++                                    Text(
++                                        text = stringResource(R.string.app_name),
++                                        color = Color.White,
++                                        fontWeight = FontWeight.Bold,
++                                        fontSize = 18.sp
++                                    )
++                                    Spacer(Modifier.height(3.dp))
++                                    Text(
++                                        text = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
++                                        color = Color.White.copy(alpha = 0.85f),
++                                        fontSize = 12.sp
++                                    )
++                                }
++                            }
++                        }
+                     }
+                     Card(
+                         modifier = Modifier
+@@ -185,7 +248,7 @@ fun HomePage(
+                             title = stringResource(R.string.master_switch),
+                             checked = masterSwitchState.value,
+                             onCheckedChange = {
+-                                if (isLoad) {
++                                if (activated) {
+                                     masterSwitchState.value = it
+                                     config.masterSwitch = it
+                                 } else {
+@@ -234,6 +297,7 @@ fun HomePage(
+                             Column {
+                                 SmallTitle(
+                                     text = stringResource(R.string.module_first),
++                                    textColor = MiuixTheme.colorScheme.primary,
+                                     modifier = Modifier.padding(top = 6.dp)
+                                 )
+                                 Card(
+@@ -271,6 +335,7 @@ fun HomePage(
+                             Column {
+                                 SmallTitle(
+                                     text = stringResource(R.string.module_second),
++                                    textColor = MiuixTheme.colorScheme.primary,
+                                     modifier = Modifier.padding(top = 6.dp)
+                                 )
+                                 Card(
+@@ -320,6 +385,7 @@ fun HomePage(
+                             Column {
+                                 SmallTitle(
+                                     text = stringResource(R.string.module_third),
++                                    textColor = MiuixTheme.colorScheme.primary,
+                                     modifier = Modifier.padding(top = 6.dp)
+                                 )
+                                 Card(
+diff --git a/app/src/main/kotlin/statusbar/lyric/ui/page/IconPage.kt b/app/src/main/kotlin/statusbar/lyric/ui/page/IconPage.kt
+index bad2acc..0d0f629 100644
+--- a/app/src/main/kotlin/statusbar/lyric/ui/page/IconPage.kt
++++ b/app/src/main/kotlin/statusbar/lyric/ui/page/IconPage.kt
+@@ -205,6 +205,7 @@ fun IconPage(
+                         Column {
+                             SmallTitle(
+                                 text = stringResource(R.string.module_second),
++                                textColor = MiuixTheme.colorScheme.primary,
+                                 modifier = Modifier.padding(top = 6.dp)
+                             )
+                             Card(
+@@ -245,6 +246,7 @@ fun IconPage(
+                         Column {
+                             SmallTitle(
+                                 text = stringResource(R.string.module_fourth),
++                                textColor = MiuixTheme.colorScheme.primary,
+                                 modifier = Modifier.padding(top = 6.dp)
+                             )
+                             Card(
+@@ -285,6 +287,7 @@ fun IconPage(
+                         Column {
+                             SmallTitle(
+                                 text = stringResource(R.string.module_third),
++                                textColor = MiuixTheme.colorScheme.primary,
+                                 modifier = Modifier.padding(top = 6.dp)
+                             )
+                             Card(
+diff --git a/app/src/main/kotlin/statusbar/lyric/ui/page/LyricPage.kt b/app/src/main/kotlin/statusbar/lyric/ui/page/LyricPage.kt
+index b8ecf56..c5394c3 100644
+--- a/app/src/main/kotlin/statusbar/lyric/ui/page/LyricPage.kt
++++ b/app/src/main/kotlin/statusbar/lyric/ui/page/LyricPage.kt
+@@ -195,7 +195,8 @@ fun LyricPage(
+             item {
+                 Column(Modifier.padding(top = 6.dp)) {
+                     SmallTitle(
+-                        text = stringResource(R.string.module_second)
++                        text = stringResource(R.string.module_second),
++                        textColor = MiuixTheme.colorScheme.primary,
+                     )
+                     Card(
+                         modifier = Modifier
+@@ -287,6 +288,7 @@ fun LyricPage(
+                     }
+                     SmallTitle(
+                         text = stringResource(R.string.module_fourth),
++                        textColor = MiuixTheme.colorScheme.primary,
+                         modifier = Modifier.padding(top = 6.dp)
+                     )
+                     Card(
+@@ -326,6 +328,7 @@ fun LyricPage(
+                     }
+                     SmallTitle(
+                         text = stringResource(R.string.module_sixth),
++                        textColor = MiuixTheme.colorScheme.primary,
+                         modifier = Modifier.padding(top = 6.dp)
+                     )
+                     Card(
+diff --git a/app/src/main/kotlin/statusbar/lyric/ui/page/MenuPage.kt b/app/src/main/kotlin/statusbar/lyric/ui/page/MenuPage.kt
+index 5333d3c..c4df070 100644
+--- a/app/src/main/kotlin/statusbar/lyric/ui/page/MenuPage.kt
++++ b/app/src/main/kotlin/statusbar/lyric/ui/page/MenuPage.kt
+@@ -26,7 +26,6 @@ import android.annotation.SuppressLint
+ import android.app.Activity
+ import android.content.ComponentName
+ import android.content.pm.PackageManager
+-import android.os.Build
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.Row
+@@ -54,7 +53,6 @@ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.input.nestedscroll.nestedScroll
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.res.stringResource
+-import androidx.compose.ui.text.font.FontWeight
+ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.util.lerp
+ import androidx.navigation.NavController
+@@ -71,9 +69,6 @@ import statusbar.lyric.config.ActivityOwnSP.config
+ import statusbar.lyric.tools.ActivityTools
+ import statusbar.lyric.tools.BackupTools
+ import statusbar.lyric.tools.Tools
+-import statusbar.lyric.tools.Tools.buildTime
+-import statusbar.lyric.tools.Tools.getPhoneName
+-import statusbar.lyric.tools.Tools.uppercaseFirstChar
+ import top.yukonga.miuix.kmp.basic.BasicComponent
+ import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
+ import top.yukonga.miuix.kmp.basic.ButtonDefaults
+@@ -83,7 +78,6 @@ import top.yukonga.miuix.kmp.basic.IconButton
+ import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+ import top.yukonga.miuix.kmp.basic.Scaffold
+ import top.yukonga.miuix.kmp.basic.SmallTitle
+-import top.yukonga.miuix.kmp.basic.Text
+ import top.yukonga.miuix.kmp.basic.TextButton
+ import top.yukonga.miuix.kmp.basic.TopAppBar
+ import top.yukonga.miuix.kmp.basic.rememberTopAppBarState
+@@ -256,34 +250,13 @@ fun MenuPage(
+                         .padding(bottom = 6.dp)
+                 ) {
+                     Column {
+-                        Text(
+-                            text = stringResource(R.string.version_code),
+-                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)
+-                        )
+-                        Text(
+-                            text = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) ${
+-                                BuildConfig.BUILD_TYPE.uppercaseFirstChar()
+-                            }",
+-                            fontWeight = FontWeight.Medium,
+-                            modifier = Modifier.padding(horizontal = 12.dp)
+-                        )
+-                        Text(
+-                            text = stringResource(R.string.buildtime),
+-                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)
+-                        )
+-                        Text(
+-                            text = buildTime,
+-                            fontWeight = FontWeight.Medium,
+-                            modifier = Modifier.padding(horizontal = 12.dp)
+-                        )
+-                        Text(
+-                            text = stringResource(R.string.currentdevice),
+-                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)
++                        SuperArrow(
++                            title = stringResource(R.string.about),
++                            onClick = { navController.navigate("AboutPage") }
+                         )
+-                        Text(
+-                            text = "$getPhoneName (${Build.DEVICE}) SDK${Build.VERSION.SDK_INT}",
+-                            fontWeight = FontWeight.Medium,
+-                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
++                        SuperArrow(
++                            title = stringResource(R.string.changelog),
++                            onClick = { navController.navigate("ChangelogPage") }
+                         )
+                     }
+                 }
+diff --git a/app/src/main/kotlin/statusbar/lyric/ui/page/SystemSpecialPage.kt b/app/src/main/kotlin/statusbar/lyric/ui/page/SystemSpecialPage.kt
+index 8b5870b..bb3a175 100644
+--- a/app/src/main/kotlin/statusbar/lyric/ui/page/SystemSpecialPage.kt
++++ b/app/src/main/kotlin/statusbar/lyric/ui/page/SystemSpecialPage.kt
+@@ -161,7 +161,8 @@ fun SystemSpecialPage(
+             item {
+                 Column(Modifier.padding(top = 6.dp)) {
+                     SmallTitle(
+-                        text = stringResource(R.string.miui_and_hyperos)
++                        text = stringResource(R.string.miui_and_hyperos),
++                        textColor = MiuixTheme.colorScheme.primary,
+                     )
+                     Card(
+                         modifier = Modifier
+@@ -199,6 +200,7 @@ fun SystemSpecialPage(
+                     }
+                     SmallTitle(
+                         text = stringResource(R.string.hyperos),
++                        textColor = MiuixTheme.colorScheme.primary,
+                         modifier = Modifier.padding(top = 6.dp)
+                     )
+                     Card(
+diff --git a/app/src/main/kotlin/statusbar/lyric/ui/page/TestPage.kt b/app/src/main/kotlin/statusbar/lyric/ui/page/TestPage.kt
+index 8617643..c074d3a 100644
+--- a/app/src/main/kotlin/statusbar/lyric/ui/page/TestPage.kt
++++ b/app/src/main/kotlin/statusbar/lyric/ui/page/TestPage.kt
+@@ -236,7 +236,8 @@ fun TestPage(
+                     }
+                     SmallTitle(
+                         modifier = Modifier.padding(bottom = 12.dp),
+-                        text = stringResource(R.string.test_mode_tips).split("\n")[1]
++                        text = stringResource(R.string.test_mode_tips).split("\n")[1],
++                        textColor = MiuixTheme.colorScheme.primary,
+                     )
+                 }
+                 Spacer(
+diff --git a/app/src/main/kotlin/statusbar/lyric/view/TitleDialog.kt b/app/src/main/kotlin/statusbar/lyric/view/TitleDialog.kt
+index 04c32cd..fd0c4a9 100644
+--- a/app/src/main/kotlin/statusbar/lyric/view/TitleDialog.kt
++++ b/app/src/main/kotlin/statusbar/lyric/view/TitleDialog.kt
+@@ -46,7 +46,7 @@ import android.widget.LinearLayout
+ import android.widget.TextView
+ import androidx.core.graphics.toColorInt
+ import androidx.core.view.isVisible
+-import com.github.kyuubiran.ezxhelper.EzXHelper
++import io.github.kyuubiran.ezxhelper.xposed.EzXposed
+ import statusbar.lyric.R
+ import statusbar.lyric.config.XposedOwnSP.config
+ import statusbar.lyric.tools.LyricViewTools
+@@ -107,7 +107,7 @@ class TitleDialog(context: Context) : Dialog(context) {
+                     height = dp2px(context, 15f)
+                     setMargins(0, 0, 15, 0)
+                 }
+-            setImageDrawable(EzXHelper.moduleRes.getDrawable(R.drawable.ic_song, null))
++            setImageDrawable(EzXposed.moduleRes.getDrawable(R.drawable.ic_song, null))
+         }
+     }
+     private var content: LinearLayout = LinearLayout(context).apply {
+diff --git a/app/src/main/res/values-ja/strings.xml b/app/src/main/res/values-ja/strings.xml
+index 33a98d2..6bdbdef 100644
+--- a/app/src/main/res/values-ja/strings.xml
++++ b/app/src/main/res/values-ja/strings.xml
+@@ -159,4 +159,33 @@
+     <string name="buildtime">コンパイル時</string>
+     <string name="currentdevice">現在のデバイス</string>
+     <string name="info">情報</string>
++
++    <!-- About -->
++    <string name="about">概要</string>
++    <string name="changelog">更新履歴</string>
++    <string name="app_introduction">これは LSPosed フレームワークのみをサポートする Xposed モジュールです。ステータスバーに歌詞を表示し、さまざまなカスタムスタイルをサポートし、理論的にすべての公式および一部のカスタムシステムをサポートします。</string>
++    <string name="project_url">github.com/Block-Network/StatusBarLyric</string>
++    <string name="modification_note">某人 が WorkBuddy を使用して、インターフェースの miuix 化、バグ修正、新しい API への適配を行いました。</string>
++    <string name="version">バージョン</string>
++
++    <!-- Changelog v8.0.1 -->
++    <string name="changelog_801_1">ホーム画面のマスタースイッチの表示状態が実際と一致しない問題を修正しました。以前は起動直後にスイッチがオフと表示されても、歌詞は正常に動作していました。</string>
++    <string name="changelog_801_2">この問題はスイッチの表示のみに影響し、歌詞の取得・表示には影響しませんでした。スイッチは常に実際の設定値を反映するようになりました。</string>
++    <!-- Changelog v8.0.0 -->
++    <string name="changelog_800_1">libxposed API 102 に適配し、アクティベーション検出とスコープ設定を再構築しました。</string>
++    <string name="changelog_800_2">アプリ設定がフレームワークに同期されず錨点取得がBroadcastタイムアウトになる問題を修正しました。</string>
++    <string name="changelog_800_3">MODE_WORLD_READABLE により有効化後の設定画面で发生するクラッシュを修正しました。</string>
++    <string name="changelog_800_4">ホームのヒーローカードを不透明な青色にし、背景テキストの遮蔽を回避しました。</string>
++    <!-- Changelog v7.3.0 -->
++    <string name="changelog_730_1">インターフェースを全面的に miuix 化し、HyperOS スタイルのカードとコンポーネントを統一しました。</string>
++    <string name="changelog_730_2">新しい SuperLyricApi 4.0 に適配し、歌詞受信の失敗問題を修正しました。</string>
++    <string name="changelog_730_3">システム UI の再起動で LSPosed がセーフモードに入るクラッシュを修正しました。</string>
++    <string name="changelog_730_4">「概要」と「更新履歴」ページを追加し、元の「情報」を「概要」に移行しました。</string>
++    <!-- Changelog v7.2.0 -->
++    <string name="changelog_720_1">SuperLyricApi 歌詞インターフェースに適配し、歌詞受信の安定性を最適化しました。</string>
++    <string name="changelog_720_2">ステータスバー歌詞のフェードイン・フェードアウトアニメーションを追加しました。</string>
++    <!-- Changelog v7.1.0 -->
++    <string name="changelog_710_1">フローティングタイトルヒントの表示タイミングを最適化しました。</string>
++    <string name="changelog_710_2">一部のデバイスでの歌詞表示のずれ問題を修正しました。</string>
++    <string name="intro_title">これは何のソフトウェアですか？</string>
+ </resources>
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index 73a931e..d8fc333 100644
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -159,4 +159,33 @@
+     <string name="buildtime">编译时间</string>
+     <string name="currentdevice">当前设备</string>
+     <string name="info">信息</string>
++
++    <!-- About -->
++    <string name="about">关于</string>
++    <string name="changelog">更新记录</string>
++    <string name="app_introduction">这是一个 Xposed 模块，仅支持 LSPosed 框架。用于在状态栏显示歌词，支持各式各样的自定义样式，理论上支持所有官方以及部分修改系统。</string>
++    <string name="project_url">github.com/Block-Network/StatusBarLyric</string>
++    <string name="modification_note">由某人使用 WorkBuddy 对软件进行界面 miuix 化、修改部分错误、适配新版 API。</string>
++    <string name="version">版本</string>
++
++    <!-- Changelog v8.0.1 -->
++    <string name="changelog_801_1">修复主界面总开关显示状态与实际不符的问题：此前冷启动时开关可能显示为关闭，但歌词功能实际正常。</string>
++    <string name="changelog_801_2">该问题仅影响开关显示，不影响歌词获取与显示；现开关状态始终反映配置的真实值。</string>
++    <!-- Changelog v8.0.0 -->
++    <string name="changelog_800_1">适配 libxposed API 102，重构激活检测与作用域配置。</string>
++    <string name="changelog_800_2">修复应用配置未同步到框架导致锚点获取广播超时的问题。</string>
++    <string name="changelog_800_3">修复模块激活后进入设置时因 MODE_WORLD_READABLE 导致的闪退。</string>
++    <string name="changelog_800_4">首页头卡改为不透明蓝色，避免遮挡背景文字。</string>
++    <!-- Changelog v7.3.0 -->
++    <string name="changelog_730_1">界面全面 miuix 化，统一采用 HyperOS 风格卡片与组件。</string>
++    <string name="changelog_730_2">适配新版 SuperLyricApi 4.0，修复歌词接收失效问题。</string>
++    <string name="changelog_730_3">修复重启系统界面导致 LSPosed 进入安全模式的崩溃。</string>
++    <string name="changelog_730_4">新增「关于」与「更新记录」页面，原「信息」内容迁入「关于」。</string>
++    <!-- Changelog v7.2.0 -->
++    <string name="changelog_720_1">适配 SuperLyricApi 歌词接口，优化歌词接收稳定性。</string>
++    <string name="changelog_720_2">新增状态栏歌词淡入淡出动画。</string>
++    <!-- Changelog v7.1.0 -->
++    <string name="changelog_710_1">优化悬浮标题提示的显示时机。</string>
++    <string name="changelog_710_2">修复部分机型歌词显示偏移问题。</string>
++    <string name="intro_title">这是什么软件？</string>
+ </resources>
+diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
+index 657de10..2bff030 100644
+--- a/app/src/main/res/values-zh-rTW/strings.xml
++++ b/app/src/main/res/values-zh-rTW/strings.xml
+@@ -159,4 +159,33 @@
+     <string name="buildtime">編譯時間</string>
+     <string name="currentdevice">當前設備</string>
+     <string name="info">資訊</string>
++
++    <!-- About -->
++    <string name="about">關於</string>
++    <string name="changelog">更新紀錄</string>
++    <string name="app_introduction">這是一個 Xposed 模組，僅支援 LSPosed 框架。用於在狀態欄顯示歌詞，支援各式各樣的自訂樣式，理論上支援所有官方以及部分修改系統。</string>
++    <string name="project_url">github.com/Block-Network/StatusBarLyric</string>
++    <string name="modification_note">由某人使用 WorkBuddy 對軟體進行介面 miuix 化、修改部分錯誤、適配新版 API。</string>
++    <string name="version">版本</string>
++
++    <!-- Changelog v8.0.1 -->
++    <string name="changelog_801_1">修復主介面總開關顯示狀態與實際不符的問題：此前冷啟動時開關可能顯示為關閉，但歌詞功能實際正常。</string>
++    <string name="changelog_801_2">該問題僅影響開關顯示，不影響歌詞獲取與顯示；現開關狀態始終反映設定的真實值。</string>
++    <!-- Changelog v8.0.0 -->
++    <string name="changelog_800_1">適配 libxposed API 102，重構激活檢測與作用域配置。</string>
++    <string name="changelog_800_2">修復應用配置未同步到框架導致錨點獲取廣播超時的問題。</string>
++    <string name="changelog_800_3">修復模組激活後進入設定時因 MODE_WORLD_READABLE 導致的閃退。</string>
++    <string name="changelog_800_4">首頁頭卡改為不透明藍色，避免遮擋背景文字。</string>
++    <!-- Changelog v7.3.0 -->
++    <string name="changelog_730_1">介面全面 miuix 化，統一採用 HyperOS 風格卡片與元件。</string>
++    <string name="changelog_730_2">適配新版 SuperLyricApi 4.0，修復歌詞接收失效問題。</string>
++    <string name="changelog_730_3">修復重啟系統介面導致 LSPosed 進入安全模式的崩潰。</string>
++    <string name="changelog_730_4">新增「關於」與「更新紀錄」頁面，原「資訊」內容遷入「關於」。</string>
++    <!-- Changelog v7.2.0 -->
++    <string name="changelog_720_1">適配 SuperLyricApi 歌詞介面，優化歌詞接收穩定性。</string>
++    <string name="changelog_720_2">新增狀態欄歌詞淡入淡出動畫。</string>
++    <!-- Changelog v7.1.0 -->
++    <string name="changelog_710_1">優化懸浮標題提示的顯示時機。</string>
++    <string name="changelog_710_2">修復部分機型歌詞顯示偏移問題。</string>
++    <string name="intro_title">這是什麼軟體？</string>
+ </resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 3836571..84158e7 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -162,4 +162,33 @@
+     <string name="buildtime">Build Time</string>
+     <string name="currentdevice">Current Device</string>
+     <string name="info">Info</string>
++
++    <!-- About -->
++    <string name="about">About</string>
++    <string name="changelog">Changelog</string>
++    <string name="app_introduction">这是一个 Xposed 模块，仅支持 LSPosed 框架。用于在状态栏显示歌词，支持各式各样的自定义样式，理论上支持所有官方以及部分修改系统。</string>
++    <string name="project_url">github.com/Block-Network/StatusBarLyric</string>
++    <string name="modification_note">由某人使用 WorkBuddy 对软件进行界面 miuix 化、修改部分错误、适配新版 API。</string>
++    <string name="version">Version</string>
++
++    <!-- Changelog v8.0.1 -->
++    <string name="changelog_801_1">Fixed the master switch on the home page showing a state inconsistent with reality: on cold start it could appear off while lyrics were actually working.</string>
++    <string name="changelog_801_2">This issue only affected the switch display, not lyric fetching or display; the switch now always reflects the real configuration value.</string>
++    <!-- Changelog v8.0.0 -->
++    <string name="changelog_800_1">Adapted to libxposed API 102, refactored activation detection and scope configuration.</string>
++    <string name="changelog_800_2">Fixed the anchor-fetch broadcast timeout caused by app config not syncing to the framework.</string>
++    <string name="changelog_800_3">Fixed the crash on entering settings when activated, caused by MODE_WORLD_READABLE.</string>
++    <string name="changelog_800_4">Made the home page hero card opaque blue to avoid covering the background text.</string>
++    <!-- Changelog v7.3.0 -->
++    <string name="changelog_730_1">界面全面 miuix 化，统一采用 HyperOS 风格卡片与组件。</string>
++    <string name="changelog_730_2">适配新版 SuperLyricApi 4.0，修复歌词接收失效问题。</string>
++    <string name="changelog_730_3">修复重启系统界面导致 LSPosed 进入安全模式的崩溃。</string>
++    <string name="changelog_730_4">新增「关于」与「更新记录」页面，原「信息」内容迁入「关于」。</string>
++    <!-- Changelog v7.2.0 -->
++    <string name="changelog_720_1">适配 SuperLyricApi 歌词接口，优化歌词接收稳定性。</string>
++    <string name="changelog_720_2">新增状态栏歌词淡入淡出动画。</string>
++    <!-- Changelog v7.1.0 -->
++    <string name="changelog_710_1">优化悬浮标题提示的显示时机。</string>
++    <string name="changelog_710_2">修复部分机型歌词显示偏移问题。</string>
++    <string name="intro_title">这是什么软件？</string>
+ </resources>
+\ No newline at end of file
+diff --git a/gradle.properties b/gradle.properties
+index 0afc2e0..85ad346 100644
+--- a/gradle.properties
++++ b/gradle.properties
+@@ -24,4 +24,6 @@ org.gradle.parallel=true
+ # Enable configure on demand
+ org.gradle.configureondemand=true
+ # Enable build cache
+-org.gradle.caching=true
+\ No newline at end of file
++org.gradle.caching=true
++# libxposed 101 AAR 已用 compileSdk 36 编译，无需 37；保留此标志以便将来升级 SDK 时兼容
++android.suppressUnsupportedCompileSdk=37
+\ No newline at end of file
+diff --git a/gradle/libs.versions.toml b/gradle/libs.versions.toml
+index b0bb1fe..7199fdc 100644
+--- a/gradle/libs.versions.toml
++++ b/gradle/libs.versions.toml
+@@ -4,12 +4,16 @@ androidx-core-kit = "1.16.0"
+ androidx-activity-compose = "1.10.1"
+ androidx-compose-foundation = "1.8.1"
+ androidx-navigation-compose = "2.9.0"
+-ezXHelper = "2.2.1"
++ezxhelper = "3.2.0-preview1"
+ haze = "1.5.4"
+-kotlin = "2.1.20"
++kotlin = "2.3.0"
++# libxposed 102.0.0 的 AAR 声明 minCompileSdk=37（Android 37 尚未发布），
++# 本环境/AGP 8.10 最高支持 compileSdk 36。101.0.0 与 102 二进制接口兼容，
++# 且 minCompileSdk=36，故用 101 编译；模块元数据 module.prop 仍声明 targetApiVersion=102。
++libxposed-api = "101.0.0"
++libxposed-service = "101.0.0"
+ miuix = "0.4.3"
+-super-lyric-api = "1.7"
+-xposed = "82"
++super-lyric-api = "4.0"
+ 
+ [libraries]
+ androidx-compose-foundation = { group = "androidx.compose.foundation", name = "foundation", version.ref = "androidx-compose-foundation" }
+@@ -20,11 +24,14 @@ androidx-ui-graphics = { group = "androidx.compose.ui", name = "ui-graphics" }
+ androidx-ui-tooling = { group = "androidx.compose.ui", name = "ui-tooling" }
+ androidx-ui-tooling-preview = { group = "androidx.compose.ui", name = "ui-tooling-preview" }
+ androidx-navigation-compose = { group = "androidx.navigation", name = "navigation-compose", version.ref = "androidx-navigation-compose" }
+-ezXHelper = { module = "com.github.kyuubiran:EzXHelper", version.ref = "ezXHelper" }
++ezxhelper-core = { module = "io.github.kyuubiran.ezxhelper:core", version.ref = "ezxhelper" }
++ezxhelper-api = { module = "io.github.kyuubiran.ezxhelper:xposed-api-101", version.ref = "ezxhelper" }
++ezxhelper-android = { module = "io.github.kyuubiran.ezxhelper:android-utils", version.ref = "ezxhelper" }
+ haze = { module = "dev.chrisbanes.haze:haze", version.ref = "haze" }
++libxposed-api = { module = "io.github.libxposed:api", version.ref = "libxposed-api" }
++libxposed-service = { module = "io.github.libxposed:service", version.ref = "libxposed-service" }
+ miuix = { module = "top.yukonga.miuix.kmp:miuix-android", version.ref = "miuix" }
+ superlyricapi = { module = "com.github.HChenX:SuperLyricApi", version.ref = "super-lyric-api" }
+-xposed = { module = "de.robv.android.xposed:api", version.ref = "xposed" }
+ 
+ [plugins]
+ android-application = { id = "com.android.application", version.ref = "android-gradle-plugin" }
