@@ -1,50 +1,47 @@
-![ic_home_background.webp](ic_home_background.webp)
+# 状态栏歌词（StatusBarLyric）Patch 分支 · 非官方 fork
 
-<div align="center">
+> 本分支是 [Block-Network/StatusBarLyric](https://github.com/Block-Network/StatusBarLyric) 的**非官方修改分支**，与原作者无关，不收费、不商用。
+> 上游默认分支保持原样（含原 `README.md`、`LICENSE` 与 `EULA`）；本分支所有改动以 `patches/statusbarlyric-patch.patch` 提供，由手动触发的 Actions 应用后构建。
 
-![Release Download](https://img.shields.io/github/downloads/24kshare/StatusBarLyric/total?style=flat-square)
-![Release Download](https://img.shields.io/github/downloads/Xposed-Modules-Repo/statusbar.lyric/total?style=flat-square)
-[![Release Version](https://img.shields.io/github/v/release/24kshare/StatusBarLyric?style=flat-square)](https://github.com/24kshare/StatusBarLyric/releases/latest)  
-[![GitHub Star](https://img.shields.io/github/stars/24kshare/StatusBarLyric?style=flat-square)](https://github.com/24kshare/StatusBarLyric/stargazers)
-[![GitHub Fork](https://img.shields.io/github/forks/24kshare/StatusBarLyric?style=flat-square)](https://github.com/24kshare/StatusBarLyric/network/members)
-![GitHub Repo size](https://img.shields.io/github/repo-size/24kshare/StatusBarLyric?style=flat-square&color=3cb371)
-[![GitHub license](https://img.shields.io/github/license/24kshare/StatusBarLyric?style=flat-square)](LICENSE)
-[![GitHub Repo Languages](https://img.shields.io/github/languages/top/24kshare/StatusBarLyric?style=flat-square)](https://github.com/24kshare/StatusBarLyric/search?l=java)  
-[![Build Status](https://img.shields.io/endpoint.svg?url=https%3A%2F%2Factions-badge.atrox.dev%224kshare%2FStatusBarLyric%2Fbadge%3Fref%3Dmain&style=flat)](https://actions-badge.atrox.dev/24kshare/StatusBarLyric/goto?ref=main)
-[![Telegram](https://img.shields.io/badge/电报群-StatusBatLyric-blue.svg?style=flat-square&color=12b7f5)](https://t.me/StatusBatLyric)
+## 分支与同步策略
 
-</div>
+- **不自动同步上游**：避免上游改动删减或覆盖本分支功能；需要同步时手动评估并重新生成 patch。
+- **原项目分支**：沿用上游代码与 `README.md`，不作改动。
+- **本 `patch` 分支**：仅增加 `patches/`、`README-Patch.md`、`.github/workflows/build-patch.yml`；构建时由 workflow 执行 `git apply patches/statusbarlyric-patch.patch`。
+- **Actions 仅 `workflow_dispatch`**：push 不会触发任何构建，需手动点击运行。
 
-### 这是什么软件？
+## 本分支新增 / 修改的功能
 
-- 这是一个Xposed模块，仅支持LSPosed框架
-- 用于在状态栏显示歌词，支持各式各样的自定义样式
-- 理论支持 __所有__ 官方以及部分修改系统
+- **迁移 SuperLyricApi 4.0**：`SystemUILyric` 改用 `SuperLyric` / `LyricListener` / `LyricView` 订阅歌词，替代旧版 `ISuperLyric.Stub()` / `SuperLyricTool`；移除 `base64Icon` 数据流，保留「全局自定义图标 > 按包名内置图标」兜底；R8 保留 `com.hchen.superlyricapi.**` 构造与隐藏 API 规则。
+- **模块结构重构**：新增 `ModuleApp`、`ModuleContext`、`ConfigBridge`、`AboutPage`，删除 `assets/xposed_init` 与 `hook/module/Self.kt`，改用 `resources/META-INF/xposed/java_init.list` 初始化。
+- **MIUI 与设置页修复**：`XiaomiHooks`、`FocusNotifyController`、`ConfigTools`、多语言文案与更新日志补充。
 
-### 下载
+**基线**：上游 commit `bd2ec998c4a4`（`7.2.0`）。patch 共 36 个文件，约 +1279 / -266 行。
 
-- [Releases](https://github.com/24kshare/StatusBarLyric/releases)
-- [Beta](https://github.com/24kshare/StatusBarLyric/actions/workflows/Android.yml)
-- [Canary](https://github.com/24kshare/StatusBarLyric/actions/workflows/Android_Dev.yml)
+## 项目引用与开源协议
 
----
+| 项目 | 许可 | 用途 |
+|---|---|---|
+| [Block-Network/StatusBarLyric](https://github.com/Block-Network/StatusBarLyric) | GPL-3.0（仓库 `LICENSE`）及 `doc/EULA.md` | 上游主体，保留原版权、许可与上游 README。上游作者已在 TG 声明停止维护、不再精力更新，允许任何人接手；本分支仍按 GPLv3 §5(a)/§5(c) 显著标注修改并整体以 GPLv3 提供 |
+| [HChenX/SuperLyricApi](https://github.com/HChenX/SuperLyricApi) | LGPL-2.1 | `com.github.HChenX:SuperLyricApi:4.0`（JitPack 依赖），按 LGPL §6 声明并允许重链接 |
 
-## 帮助翻译
+本分支整体以 **GPL-3.0** 提供，保留上游全部版权与许可声明；按 GPLv3 §6，发布二进制时随附对应版本完整源码（本仓库即对应源码，Release 打 tag 归档）。EULA 中与 GPLv3 冲突的附加限制按 GPLv3 §7 视为可移除的 further restriction；本分支不商用、不收费、不冒充官方发布。
 
-[![Crowdin](https://badges.crowdin.net/statusbarlyric/localized.svg)](https://crowdin.com/project/statusbarlyric)
+## 构建环境与手动构建
 
----
+- **JDK 21**（Temurin / Zulu 均可），Gradle Wrapper 沿用上游版本。
+- 在仓库 **Settings → Secrets and variables → Actions** 创建 4 个 Repository secrets：
 
-[使用教程](https://blog.xiaowine.cc/posts/8e64/)
+| Secret | 内容 |
+|---|---|
+| `KEY_STORE` | JKS keystore 文件的 **Base64 文本**（`base64 -w0 key.jks`） |
+| `KEY_STORE_PASSWORD` | keystore 密码 |
+| `ALIAS` | 签名 key alias |
+| `KEY_PASSWORD` | 签名 key 密码 |
 
-[想做贡献？](doc/CONTRIBUTING.md)
+- 进入 **Actions → Build Patch (Manual) → Run workflow**，选择 `patch` 分支；`patch_file` 留空使用 `patches/statusbarlyric-patch.patch`。
+- 构建成功后在 **Artifacts** 下载 `StatusBarLyric-patch-release`；`key.jks` 与 `local.properties` 在构建结束后自动清理。
 
-[奉献者](https://github.com/Block-Network/StatusBarLyric/graphs/contributors)
+## 免责声明
 
-[EULA](doc/EULA.md)
-
-[GNU General Public License v3.0](LICENSE)
-
-## Star History
-
-[![Star History Chart](https://api.star-history.com/svg?repos=Block-Network/StatusBarLyric&type=Date)](https://star-history.com/#Block-Network/StatusBarLyric&Date)
+仅供个人学习与研究使用；与上游作者、音乐平台及任何第三方无关联。使用本模块产生的后果由使用者自行承担，不得商用或牟利。
