@@ -1,13 +1,14 @@
-# 状态栏歌词（StatusBarLyric）Patch 分支 · 非官方 fork
+# 状态栏歌词（StatusBarLyric）API 29 分支（Android 10）· 非官方 fork
 
 > 本分支是 [Block-Network/StatusBarLyric](https://github.com/Block-Network/StatusBarLyric) 的**非官方修改分支**，与原作者无关，不收费、不商用。
-> 上游默认分支保持原样（含原 `README.md`、`LICENSE` 与 `EULA`）；本分支所有改动以 `patches/statusbarlyric-patch.patch` 提供，由手动触发的 Actions 应用后构建。
+> 上游默认分支保持原样（含原 `README.md`、`LICENSE` 与 `EULA`）；本分支所有改动以 `patches/statusbarlyric-api29.patch` 提供，由手动触发的 Actions 应用后构建。
+> 本 `api29` 分支在 `patch` 分支基础上把 `minSdk` 从 30 降到 29，用于支持 Android 10（API 29），属于**实验性支持**；Android 11+ 用户请使用 `patch` 分支。
 
 ## 分支与同步策略
 
 - **不自动同步上游**：避免上游改动删减或覆盖本分支功能；需要同步时手动评估并重新生成 patch。
 - **原项目分支**：沿用上游代码与 `README.md`，不作改动。
-- **本 `patch` 分支**：仅增加 `patches/`、`README-Patch.md`、`.github/workflows/build-patch.yml`；构建时由 workflow 执行 `git apply patches/statusbarlyric-patch.patch`。
+- **本 `api29` 分支**：基于 `patch` 分支，仅增加 `patches/`、`README-Patch.md`、`.github/workflows/build-patch.yml`；构建时由 workflow 检出当前分支并执行 `git apply patches/statusbarlyric-api29.patch`。
 - **Actions 仅 `workflow_dispatch`**：push 不会触发任何构建，需手动点击运行。
 
 ## 本分支新增 / 修改的功能
@@ -16,7 +17,12 @@
 - **模块结构重构**：新增 `ModuleApp`、`ModuleContext`、`ConfigBridge`、`AboutPage`，删除 `assets/xposed_init` 与 `hook/module/Self.kt`，改用 `resources/META-INF/xposed/java_init.list` 初始化。
 - **MIUI 与设置页修复**：`XiaomiHooks`、`FocusNotifyController`、`ConfigTools`、多语言文案与更新日志补充。
 
-**基线**：上游 commit `bd2ec998c4a4`（`7.2.0`）。patch 共 36 个文件，约 +1279 / -266 行。
+## Android 10（API 29）适配
+
+- `app/build.gradle.kts` 的 `minSdk` 由 30 调整为 29，其余依赖最低 SDK 均 ≤26（libxposed 26、SuperLyricApi 26、MIUIX 0.4.3 26、Compose 21）。
+- Android 10 上核心挂载仍依赖内置视图选择器：首次使用需在应用内选择时钟 `TextView`；`CentralSurfacesImpl` 为 Android 12+ 类，在 Android 10 上会被跳过，依赖它的自动隐藏 / 状态栏模式功能不可用；隐藏通知图标、MIUI 相关开关在 Android 10 / MIUI 11~12 上可能与预期不同。未在 Android 10 真机全量验证，欢迎反馈日志。
+
+**基线**：上游 commit `bd2ec998c4a4`（`7.2.0`）。`api29` 分支 patch 共 36 个文件，约 +1208 / -262 行（含 `patch` 分支原有改动与 API 29 适配）。
 
 ## 项目引用与开源协议
 
@@ -39,8 +45,8 @@
 | `ALIAS` | 签名 key alias |
 | `KEY_PASSWORD` | 签名 key 密码 |
 
-- 进入 **Actions → Build Patch (Manual) → Run workflow**，选择 `patch` 分支；`patch_file` 留空使用 `patches/statusbarlyric-patch.patch`。
-- 构建成功后在 **Artifacts** 下载 `StatusBarLyric-patch-release`；`key.jks` 与 `local.properties` 在构建结束后自动清理。
+- 进入 **Actions → Build Patch (Manual) → Run workflow**，选择 `api29` 分支；`patch_file` 留空使用 `patches/statusbarlyric-api29.patch`。
+- 构建成功后在 **Artifacts** 下载 `StatusBarLyric-api29-release`；`key.jks` 与 `local.properties` 在构建结束后自动清理。
 
 ## 免责声明
 
