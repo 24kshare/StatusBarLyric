@@ -22,7 +22,7 @@
 
 | 项目 | 许可 | 用途 |
 |---|---|---|
-| [Block-Network/StatusBarLyric](https://github.com/Block-Network/StatusBarLyric) | GPL-3.0（仓库 `LICENSE`）及 `doc/EULA.md` | 上游主体，保留原版权、许可与上游 README。上游作者已在 TG 声明停止维护、不再精力更新，允许任何人接手；本分支仍按 GPLv3 §5(a)/§5(c) 显著标注修改并整体以 GPLv3 提供 |
+| [Block-Network/StatusBarLyric](https://github.com/Block-Network/StatusBarLyric) | GPL-3.0（仓库 `LICENSE`）及 `doc/EULA.md` | 上游主体，保留原版权、许可与上游 README。本分支仍按 GPLv3 §5(a)/§5(c) 显著标注修改并整体以 GPLv3 提供 |
 | [HChenX/SuperLyricApi](https://github.com/HChenX/SuperLyricApi) | LGPL-2.1 | `com.github.HChenX:SuperLyricApi:4.0`（JitPack 依赖），按 LGPL §6 声明并允许重链接 |
 
 本分支整体以 **GPL-3.0** 提供，保留上游全部版权与许可声明；按 GPLv3 §6，发布二进制时随附对应版本完整源码（本仓库即对应源码，Release 打 tag 归档）。EULA 中与 GPLv3 冲突的附加限制按 GPLv3 §7 视为可移除的 further restriction；本分支不商用、不收费、不冒充官方发布。
